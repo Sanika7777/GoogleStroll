@@ -1,0 +1,6 @@
+{
+  "name": "Paulwaat",
+  "description": "Mobile-first AI walkability audit app for Pune Metro station exits.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

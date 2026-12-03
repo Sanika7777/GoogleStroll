@@ -1,5 +1,6 @@
-import { snapshotFor } from '../data/mobile';
-import { shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
+import { AFFECTED_GROUPS } from '../data/analysis';
+import { EXIT_SNAPSHOTS, relativeDay, snapshotFor } from '../data/mobile';
+import { METRO_STATIONS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
 import { BackIcon, GeminiNote, tone } from './icons';
 
 interface ExitsTabProps {
@@ -30,13 +31,24 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
   const exit = stations.find((s) => s.id === selectedStationId) ?? stations[0];
   const siblings = stations.filter((s) => s.stationName === exit.stationName).sort((a, b) => a.exitLabel.localeCompare(b.exitLabel));
   const lines = new Set(siblings.map((s) => s.line));
+  const station = METRO_STATIONS.find((s) => s.name === exit.stationName);
   const snap = snapshotFor(exit.id);
-  const latest = reports.find((r) => r.stationId === exit.id && !r.isDemo);
+  const hasSnap = EXIT_SNAPSHOTS.some((s) => s.id === exit.id);
+  // Your own audit wins; for exits without a scorecard, fall back to sample community reports.
+  const latest = reports.find((r) => r.stationId === exit.id && (!r.isDemo || !hasSnap));
+  const audited = hasSnap || Boolean(latest);
   const score = latest?.walkabilityScore ?? snap.walkabilityScore;
+  const open = latest ? (latest.hazards ?? []).filter((_, i) => !latest.fixedHazardIds?.includes(`${latest.id}-hazard-${i}`)) : [];
+  // Without history, derive per-group scores from the open hazards that affect each group.
+  const groupScores = hasSnap ? snap.groupScores : AFFECTED_GROUPS.map((g) => Math.max(5, score - open.filter((h) => h.affects.includes(g)).reduce((n, h) => n + h.severity * 4, 0)));
+  const stats = hasSnap
+    ? { audits: snap.audits, open: snap.openHazards, fixed: snap.fixed }
+    : { audits: latest ? 1 : 0, open: open.length, fixed: latest?.fixedHazardIds?.length ?? 0 };
+  const exitName = exit.exitLabel.split(' · ')[0];
   const t = tone(score);
   const scoreColor = score >= 70 ? '#146C2E' : score >= 40 ? '#B06000' : '#B3261E';
   const delta = snap.trend[snap.trend.length - 1] - snap.trend[0];
-  const id = shortExit(exit.exitLabel);
+  const auditLabel = /^exit /i.test(exitName) ? `Audit exit ${shortExit(exit.exitLabel)}` : `Audit ${exitName.toLowerCase()}`;
 
   return (
     <main className="flex flex-col gap-3.5 px-5 pb-[calc(var(--sab)+178px)] pt-[calc(var(--sat)+2px)]">
@@ -44,7 +56,7 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
         <button type="button" onClick={onBack} aria-label="Back" className="-ml-2 flex h-11 w-11 items-center justify-center rounded-full active:bg-white"><BackIcon /></button>
         <div className="flex flex-col">
           <h1 className="text-[22px] font-semibold leading-7 tracking-[-0.3px]">{exit.stationName}</h1>
-          <span className="text-[13px] text-muted">{lines.size > 1 ? 'Interchange station' : exit.line} · {siblings.length} exit{siblings.length === 1 ? '' : 's'}</span>
+          <span className="text-[13px] text-muted">{(station?.lines.length ?? lines.size) > 1 ? 'Interchange station' : exit.line} · {siblings.length} exit{siblings.length === 1 ? '' : 's'}</span>
         </div>
       </header>
 
@@ -66,24 +78,33 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
         })}
       </div>
 
+      {!audited && (
+        <section className="flex flex-col gap-3 rounded-[28px] bg-white p-[18px]">
+          <span className="text-[12px] font-semibold uppercase tracking-[0.4px] text-muted">{exitName} score</span>
+          <span className="text-[28px] font-semibold leading-8">No audits yet</span>
+          <GeminiNote>Record a 30-second walk from this {exitName.toLowerCase()} and Gemini will score it for wheelchair users, elderly people, prams and low vision.</GeminiNote>
+        </section>
+      )}
+
+      {audited && <>
       <section className="flex flex-col gap-3 rounded-[28px] bg-white p-[18px]">
         <div className="flex items-end justify-between">
           <div className="flex flex-col gap-0.5">
-            <span className="text-[12px] font-semibold uppercase tracking-[0.4px] text-muted">{exit.exitLabel.split(' · ')[0]} score</span>
+            <span className="text-[12px] font-semibold uppercase tracking-[0.4px] text-muted">{exitName} score</span>
             <span className="flex items-baseline gap-1.5">
               <span className="text-[48px] font-bold leading-none" style={{ color: scoreColor }}>{score}</span>
               <span className="text-[15px] text-muted">/100 · {t.word}</span>
             </span>
-            <span className="text-[13px] text-muted">{delta >= 0 ? '▲' : '▼'} {Math.abs(delta)} in 8 weeks</span>
+            <span className="text-[13px] text-muted">{hasSnap ? `${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)} in 8 weeks` : `From ${stats.audits} audit · ${relativeDay(latest?.recordedAt)}`}</span>
           </div>
-          <Sparkline points={snap.trend} color={scoreColor} />
+          {hasSnap && <Sparkline points={snap.trend} color={scoreColor} />}
         </div>
         <GeminiNote>{latest?.summary ?? snap.summary}</GeminiNote>
       </section>
 
       <section className="flex flex-col gap-3 rounded-3xl bg-white px-[18px] py-4">
         <h2 className="text-[16px] font-semibold">Who can use this exit</h2>
-        {snap.groupScores.map((value, i) => (
+        {groupScores.map((value, i) => (
           <div key={GROUPS[i]} className="flex items-center gap-2.5">
             <span className="w-[92px] text-[13px] text-muted">{GROUPS[i]}</span>
             <span className="h-2.5 flex-1 overflow-hidden rounded-full bg-hairline">
@@ -96,9 +117,9 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
 
       <div className="flex gap-2.5">
         {[
-          { value: snap.audits, label: 'audits', color: '#1F1F1F' },
-          { value: snap.openHazards, label: 'open hazards', color: '#B3261E' },
-          { value: snap.fixed, label: 'fixed', color: '#146C2E' },
+          { value: stats.audits, label: 'audits', color: '#1F1F1F' },
+          { value: stats.open, label: 'open hazards', color: '#B3261E' },
+          { value: stats.fixed, label: 'fixed', color: '#146C2E' },
         ].map((stat) => (
           <div key={stat.label} className="flex flex-1 flex-col gap-0.5 rounded-[20px] bg-white px-3.5 py-3">
             <span className="text-[22px] font-bold leading-7" style={{ color: stat.color }}>{stat.value}</span>
@@ -107,8 +128,10 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
         ))}
       </div>
 
+      </>}
+
       <div className="fixed inset-x-0 bottom-[calc(max(var(--sab),14px)+68px)] z-30 flex gap-2.5 bg-gradient-to-t from-surface from-60% to-transparent px-5 pb-3 pt-6">
-        <button type="button" onClick={() => onAudit(exit.id)} className="h-[52px] flex-1 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">Audit exit {id}</button>
+        <button type="button" onClick={() => onAudit(exit.id)} className="h-[52px] flex-1 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">{auditLabel}</button>
         <button type="button" onClick={() => onReport(exit.id)} className="h-[52px] rounded-full border border-outline bg-white px-[18px] text-[15px] font-semibold text-primary">Report</button>
       </div>
     </main>

@@ -212,7 +212,7 @@ export function ResultScreen({ analysis, title, previewUrl, durationSeconds, rec
   async function share() {
     const text = `${title}: walkability ${analysis.walkability_score}/100 (${t.word}). ${analysis.summary}`;
     try {
-      if (navigator.share) await navigator.share({ title: 'Paulwaat audit', text, url: window.location.origin });
+      if (navigator.share) await navigator.share({ title: 'Stroll audit', text, url: window.location.origin });
       else await navigator.clipboard.writeText(text);
     } catch {
       /* user cancelled share sheet */

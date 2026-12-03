@@ -4,6 +4,6 @@ dist
 .env*
 !.env.example
 *.log
-Paulwaat App Design.html
+Stroll App Design.html
 tests
 supabase

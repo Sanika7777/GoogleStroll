@@ -1,4 +1,4 @@
-# Paulwaat (पाऊलवाट)
+# Stroll
 
 **Record a 30-second walk outside a Pune Metro exit. Gemini watches the clip, spots footpath hazards, scores walkability, and drafts the civic complaint in English, मराठी or हिंदी.**
 
@@ -67,13 +67,13 @@ GOOGLE_MAPS_API_KEY=AIza... ./enable-gemini.sh
 
 This creates a least-privilege service account and a private video bucket (CORS + 30-day auto-delete), then sets the env vars. Restrict the Maps key's HTTP referrers to `https://YOUR-SERVICE-URL/*`. Never put keys in `.env.example`; it is committed.
 
-**Cost:** the service scales to zero when idle (`--min-instances=0`), so the prototype costs close to nothing. For judging day, run `gcloud run services update paulwaat --region asia-south1 --min-instances 1` to avoid cold starts (about US$10/month). Gemini Flash costs well under a cent per 30 s clip.
+**Cost:** the service scales to zero when idle (`--min-instances=0`), so the prototype costs close to nothing. For judging day, run `gcloud run services update stroll --region asia-south1 --min-instances 1` to avoid cold starts (about US$10/month). Gemini Flash costs well under a cent per 30 s clip.
 
 **Test the image locally:**
 
 ```bash
-docker build -t paulwaat .
-docker run --rm -p 8080:8080 paulwaat     # http://localhost:8080
+docker build -t stroll .
+docker run --rm -p 8080:8080 stroll     # http://localhost:8080
 ```
 
 ## Local development

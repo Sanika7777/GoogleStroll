@@ -3,8 +3,8 @@
 # Env vars / keys set on the service (console or enable-gemini.sh) survive each rollout.
 substitutions:
   _REGION: asia-south1
-  _SERVICE: paulwaat
-  _REPO: paulwaat
+  _SERVICE: stroll
+  _REPO: stroll
   _IMAGE: ${_REGION}-docker.pkg.dev/${PROJECT_ID}/${_REPO}/${_SERVICE}
 
 steps:

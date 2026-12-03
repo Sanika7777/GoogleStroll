@@ -7,11 +7,11 @@ import { MapTab } from './components/MapTab';
 import { RecordTab } from './components/RecordTab';
 import { ReportsTab } from './components/ReportsTab';
 import { AFFECTED_GROUPS } from './data/analysis';
-import { DEMO_REPORTS, mapReportsToHazards } from './data/demo';
+import { COMMUNITY_REPORTS, DEMO_REPORTS, mapReportsToHazards } from './data/demo';
 import { PUNE_METRO_EXITS, type AuditReportItem, type AuditReportStatus, type TabId } from './data/stations';
 
-const STORAGE_KEY = 'paulwaat_reports';
-const PREFERENCES_KEY = 'paulwaat_accessibility_preferences';
+const STORAGE_KEY = 'stroll_reports';
+const PREFERENCES_KEY = 'stroll_accessibility_preferences';
 const STATUSES: AuditReportStatus[] = ['Draft', 'Queued', 'Submitted', 'Sent', 'Seen', 'In progress', 'Fixed'];
 
 function isAuditReportItem(value: unknown): value is AuditReportItem {
@@ -79,13 +79,14 @@ export default function App() {
   const [preferences, setPreferences] = useState<string[]>(readPreferences);
   const [complaintReport, setComplaintReport] = useState<AuditReportItem | null>(null);
 
-  const reports = useMemo(() => {
+  // `reports` = My reports (yours + sample); `mapReports` adds other commuters' sample incidents.
+  const { reports, mapReports } = useMemo(() => {
     const overrides = new Map(localReports.filter((item) => item.isDemo).map((item) => [item.id, item]));
-    const savedSamples = DEMO_REPORTS.map((sample) => overrides.get(sample.id) ?? sample);
-    const userReports = localReports.filter((item) => !item.isDemo);
-    return [...userReports, ...savedSamples];
+    const withOverrides = (samples: AuditReportItem[]) => samples.map((sample) => overrides.get(sample.id) ?? sample);
+    const mine = [...localReports.filter((item) => !item.isDemo), ...withOverrides(DEMO_REPORTS)];
+    return { reports: mine, mapReports: [...mine, ...withOverrides(COMMUNITY_REPORTS)] };
   }, [localReports]);
-  const hazards = useMemo(() => mapReportsToHazards(reports), [reports]);
+  const hazards = useMemo(() => mapReportsToHazards(mapReports), [mapReports]);
 
   useEffect(() => {
     try {
@@ -134,7 +135,7 @@ export default function App() {
 
   function handleMarkHazardFixed(id: string) {
     const parts = splitHazardId(id);
-    const report = parts && reports.find((item) => item.id === parts.reportId);
+    const report = parts && mapReports.find((item) => item.id === parts.reportId);
     if (!parts || !report || !report.hazards?.[parts.index]) return;
     const fixedHazardIds = [...new Set([...(report.fixedHazardIds ?? []), id])];
     const allFixed = report.hazards.every((_, index) =>
@@ -149,7 +150,7 @@ export default function App() {
 
   function handleConfirmHazard(id: string) {
     const parts = splitHazardId(id);
-    const report = parts && reports.find((item) => item.id === parts.reportId);
+    const report = parts && mapReports.find((item) => item.id === parts.reportId);
     if (!parts || !report || !report.hazards?.[parts.index]) return;
     updateReport({
       ...report,
@@ -171,7 +172,7 @@ export default function App() {
   }
 
   function handleReportExit(stationId: string) {
-    const report = reports.find((item) => item.stationId === stationId && (item.hazards?.length ?? 0) > 0);
+    const report = mapReports.find((item) => item.stationId === stationId && (item.hazards?.length ?? 0) > 0);
     if (report) {
       setComplaintReport(report);
       return;
@@ -215,7 +216,7 @@ export default function App() {
         <MapTab
           stations={PUNE_METRO_EXITS}
           hazards={hazards}
-          reports={reports}
+          reports={mapReports}
           selectedStationId={selectedStationId}
           preferences={preferences}
           onSelectStation={setSelectedStationId}
@@ -241,7 +242,7 @@ export default function App() {
         <ExitsTab
           selectedStationId={selectedStationId}
           stations={PUNE_METRO_EXITS}
-          reports={reports}
+          reports={mapReports}
           onSelectStation={setSelectedStationId}
           onBack={() => setActiveTab('home')}
           onAudit={handleAuditStation}

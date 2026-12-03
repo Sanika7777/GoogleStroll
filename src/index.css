@@ -118,3 +118,10 @@
     transition-duration: .01ms !important;
   }
 }
+
+/* Map: zoomed out shows the station network only; zoom in for names + incident pins */
+.map-far .st-name, .map-far .hz { display: none; }
+/* City zoom: stations shrink to line-coloured dots */
+.map-city .st { padding: 2px; }
+.map-city .st-disc { width: 10px !important; height: 10px !important; }
+.map-city .st-m, .map-city .st-badge { display: none; }

@@ -1,4 +1,4 @@
 export const appConfig = {
-  appName: 'Paulwaat',
+  appName: 'Stroll',
   city: 'Pune',
 } as const;

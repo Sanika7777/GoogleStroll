@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useConfig } from '../data/api';
 import type { AffectedGroup } from '../data/analysis';
 import { relativeDay } from '../data/mobile';
-import { METRO_LINES, type AuditReportItem, type MappedHazard, type MetroStationExit } from '../data/stations';
+import { METRO_LINES, METRO_STATIONS, type AuditReportItem, type MappedHazard, type MetroStation, type MetroStationExit } from '../data/stations';
 import { GeminiNote, GeminiSpark, LocateIcon, SearchIcon, formatClip, severity } from './icons';
 
 interface MapTabProps {
@@ -29,16 +29,16 @@ const FILTERS: Array<['all' | AffectedGroup, string]> = [
 /* ── Maps JavaScript API loader (no wrapper library) ── */
 declare global {
   interface Window {
-    __pwMapsReady?: () => void;
+    __strollMapsReady?: () => void;
     gm_authFailure?: () => void;
   }
 }
 let mapsPromise: Promise<void> | null = null;
 function loadGoogleMaps(key: string): Promise<void> {
   mapsPromise ??= new Promise<void>((resolve, reject) => {
-    window.__pwMapsReady = resolve;
+    window.__strollMapsReady = resolve;
     const script = document.createElement('script');
-    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&libraries=marker&callback=__pwMapsReady`;
+    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(key)}&v=weekly&loading=async&libraries=marker&callback=__strollMapsReady`;
     script.async = true;
     script.onerror = () => reject(new Error('Google Maps failed to load'));
     document.head.append(script);
@@ -53,16 +53,24 @@ function pinHtml(h: MappedHazard, selected: boolean, dim: boolean) {
   const fill = h.isFixed ? '#9AA0A6' : sev.pin;
   const ink = !h.isFixed && h.severity === 3 ? '#1F1F1F' : '#FFFFFF';
   const label = h.isFixed ? '✓' : selected ? String(h.severity) : '';
-  return `<div style="width:${size}px;height:${size}px;opacity:${dim ? 0.25 : 1};transition:opacity .2s;cursor:pointer">
+  return `<div class="hz" style="width:${size}px;height:${size}px;opacity:${dim ? 0.25 : 1};transition:opacity .2s;cursor:pointer">
     <div style="width:100%;height:100%;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${fill};border:3px solid #fff;box-sizing:border-box;box-shadow:0 2px 6px rgba(31,31,31,.3);display:flex;align-items:center;justify-content:center">
       <span style="transform:rotate(45deg);font:700 ${selected ? 14 : 11}px 'Google Sans Flex',sans-serif;color:${ink}">${label}</span>
     </div></div>`;
 }
 
-function stationHtml(name: string, score: number, color: string) {
-  return `<div style="transform:translateY(-8px);display:flex;align-items:center;gap:6px;background:#fff;border-radius:14px;padding:4px 10px 4px 4px;box-shadow:0 2px 6px rgba(31,31,31,.2);font:600 12px 'Google Sans Flex',sans-serif;color:#1F1F1F;white-space:nowrap;cursor:pointer">
-    <span style="width:22px;height:22px;border-radius:11px;background:${color};color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center">M</span>${name} · ${score}</div>`;
+interface StationPin { station: MetroStation; score?: number; open: number; colors: string[] }
+
+/** Fixed metro marker: "M" disc in its line colours (split for interchanges), red badge = open incidents.
+ *  The name label hides when zoomed out (.map-far) so the whole network stays readable. */
+function stationHtml({ station, score, open, colors }: StationPin) {
+  const disc = colors.length > 1 ? `conic-gradient(${colors.map((c, i) => `${c} 0 ${((i + 1) / colors.length) * 100}%`).join(',')})` : colors[0];
+  const badge = open ? `<b class="st-badge" style="position:absolute;top:-7px;right:-9px;min-width:17px;height:17px;padding:0 4px;box-sizing:border-box;border-radius:9px;background:#EA4335;color:#fff;font-size:10px;line-height:13px;text-align:center;border:2px solid #fff">${open}</b>` : '';
+  return `<div class="st" style="display:flex;align-items:center;gap:6px;background:#fff;border-radius:14px;padding:3px;box-shadow:0 2px 6px rgba(31,31,31,.25);font:600 12px 'Google Sans Flex',sans-serif;color:#1F1F1F;white-space:nowrap;cursor:pointer">
+    <span class="st-disc" style="position:relative;width:22px;height:22px;border-radius:11px;background:${disc};color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center"><span class="st-m">M</span>${badge}</span><span class="st-name" style="padding-right:7px">${station.name}${score !== undefined ? ` · ${score}` : ''}</span></div>`;
 }
+
+const NEAR_ZOOM = 15;
 
 export function MapTab({ stations, hazards, reports, selectedStationId, onSelectStation, onOpenExit, onMarkFixed, onConfirmHazard }: MapTabProps) {
   const config = useConfig();
@@ -88,14 +96,28 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
     ?? ranked.find((h) => h.stationId === focus.id && !dimmed(h))
     ?? ranked.find((h) => !dimmed(h));
 
-  const stationPins = useMemo(() => {
-    const byName = new Map<string, MetroStationExit>();
-    stations.forEach((s) => byName.has(s.stationName) || byName.set(s.stationName, s));
-    return [...byName.values()].map((s) => {
-      const score = reports.find((r) => r.stationName === s.stationName && r.walkabilityScore !== undefined)?.walkabilityScore;
-      return { station: s, score, color: METRO_LINES.find((l) => l.name === s.line)!.color };
-    });
-  }, [stations, reports]);
+  const stationPins: StationPin[] = useMemo(
+    () =>
+      METRO_STATIONS.map((station) => ({
+        station,
+        score: reports.find((r) => r.stationName === station.name && r.walkabilityScore !== undefined)?.walkabilityScore,
+        open: hazards.filter((h) => h.stationName === station.name && !h.isFixed).length,
+        colors: station.lines.map((line) => METRO_LINES.find((l) => l.name === line)!.color),
+      })),
+    [reports, hazards],
+  );
+
+  function tapStation(name: string) {
+    const map = mapRef.current;
+    const station = METRO_STATIONS.find((s) => s.name === name)!;
+    if (map && (map.getZoom() ?? 0) < NEAR_ZOOM) {
+      map.panTo({ lat: station.lat, lng: station.lng });
+      map.setZoom(16);
+      return;
+    }
+    const exit = stations.find((s) => s.stationName === name);
+    if (exit) onOpenExit(exit.id);
+  }
 
   /* load Google Maps once a key is known */
   useEffect(() => {
@@ -110,13 +132,20 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
         await google.maps.importLibrary('marker');
         const map = new Map(mapEl.current, {
           center: { lat: focus.lat, lng: focus.lng },
-          zoom: 17,
+          zoom: 16,
           mapId: config.mapId,
           disableDefaultUI: true,
           clickableIcons: false,
           gestureHandling: 'greedy',
         });
         mapRef.current = map;
+        const syncZoom = () => {
+          const zoom = map.getZoom() ?? 0;
+          mapEl.current?.classList.toggle('map-far', zoom < NEAR_ZOOM);
+          mapEl.current?.classList.toggle('map-city', zoom < 13);
+        };
+        map.addListener('zoom_changed', syncZoom);
+        syncZoom();
         METRO_LINES.forEach((line) => new google.maps.Polyline({ map, path: line.path.map(([lat, lng]) => ({ lat, lng })), strokeColor: line.color, strokeWeight: 5, strokeOpacity: 0.9 }));
         setMapsState('ready');
       })
@@ -129,20 +158,18 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
     };
   }, [config]);
 
-  /* station chips (static) */
+  /* every metro station — fixed markers, same for every user */
   useEffect(() => {
     const map = mapRef.current;
     if (mapsState !== 'ready' || !map) return;
-    const chips = stationPins
-      .filter((p) => p.score !== undefined)
-      .map(({ station, score, color }) => {
-        const el = document.createElement('div');
-        el.innerHTML = stationHtml(station.stationName, score!, color);
-        const marker = new google.maps.marker.AdvancedMarkerElement({ map, position: { lat: station.lat, lng: station.lng }, content: el, zIndex: 1, title: `${station.stationName} station` });
-        marker.addListener('gmp-click', () => onOpenExit(station.id));
-        return marker;
-      });
-    return () => chips.forEach((m) => (m.map = null));
+    const markers = stationPins.map((pin) => {
+      const el = document.createElement('div');
+      el.innerHTML = stationHtml(pin);
+      const marker = new google.maps.marker.AdvancedMarkerElement({ map, position: { lat: pin.station.lat, lng: pin.station.lng }, content: el, zIndex: 1, title: `${pin.station.name} metro station` });
+      marker.addListener('gmp-click', () => tapStation(pin.station.name));
+      return marker;
+    });
+    return () => markers.forEach((m) => (m.map = null));
   }, [mapsState, stationPins]);
 
   /* hazard pins (sync on every change) */
@@ -165,7 +192,10 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
 
   /* follow the selected exit */
   useEffect(() => {
-    mapRef.current?.panTo({ lat: focus.lat, lng: focus.lng });
+    const map = mapRef.current;
+    if (!map) return;
+    map.panTo({ lat: focus.lat, lng: focus.lng });
+    if ((map.getZoom() ?? 0) < NEAR_ZOOM) map.setZoom(16);
   }, [focus.id, mapsState]);
 
   useEffect(() => {
@@ -225,7 +255,7 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
           dimmed={dimmed}
           loading={mapsState === 'loading'}
           onPick={setSelectedId}
-          onStation={onOpenExit}
+          onStation={tapStation}
         />
       )}
 
@@ -291,7 +321,7 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
 /* ── Offline / no-key fallback: same pins, projected onto a plain canvas ── */
 interface FallbackProps {
   hazards: MappedHazard[];
-  stationPins: Array<{ station: MetroStationExit; score?: number; color: string }>;
+  stationPins: StationPin[];
   center: MetroStationExit;
   selectedId?: string;
   dimmed: (h: MappedHazard) => boolean;
@@ -322,8 +352,8 @@ function FallbackMap({ hazards, stationPins, center, selectedId, dimmed, loading
           ))}
         </svg>
       )}
-      {!loading && stationPins.filter((p) => p.score !== undefined).map(({ station, score, color }) => (
-        <button key={station.id} type="button" onClick={() => onStation(station.id)} className="absolute -translate-x-1/2 -translate-y-[140%]" style={{ left: x(station.lng), top: y(station.lat) }} dangerouslySetInnerHTML={{ __html: stationHtml(station.stationName, score!, color) }} aria-label={`${station.stationName}, score ${score}`} />
+      {!loading && stationPins.map((pin) => (
+        <button key={pin.station.name} type="button" onClick={() => onStation(pin.station.name)} className="absolute -translate-x-1/2 -translate-y-1/2" style={{ left: x(pin.station.lng), top: y(pin.station.lat) }} dangerouslySetInnerHTML={{ __html: stationHtml(pin) }} aria-label={`${pin.station.name} metro station`} />
       ))}
       {!loading && hazards.map((h) => (
         <button key={h.id} type="button" onClick={() => onPick(h.id)} aria-label={h.type} className="absolute -translate-x-1/2 -translate-y-full" style={{ left: x(h.lng), top: y(h.lat), zIndex: h.id === selectedId ? 5 : 1 }} dangerouslySetInnerHTML={{ __html: pinHtml(h, h.id === selectedId, dimmed(h)) }} />

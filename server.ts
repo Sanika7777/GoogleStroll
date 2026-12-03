@@ -712,5 +712,5 @@ if (existsSync(distDir)) {
 app.use(errorHandler);
 
 app.listen(port, '0.0.0.0', () => {
-  console.log(`Paulwaat API listening on port ${port}.`);
+  console.log(`Stroll API listening on port ${port}.`);
 });

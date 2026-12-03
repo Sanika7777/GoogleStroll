@@ -1,4 +1,4 @@
-# Paulwaat — single Cloud Run service: Express API + built React app on one origin.
+# Stroll — single Cloud Run service: Express API + built React app on one origin.
 FROM node:22-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./

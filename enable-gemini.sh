@@ -8,19 +8,19 @@
 # Optional overrides: PROJECT, REGION (default asia-south1, Mumbai), SERVICE, BUCKET, GEMINI_MODEL.
 set -euo pipefail
 
-PROJECT="${PROJECT:-googlestroll}"
+PROJECT="${PROJECT:-hackathon-stroll}"
 REGION="${REGION:-asia-south1}"
-SERVICE="${SERVICE:-paulwaat}"
-BUCKET="${BUCKET:-${PROJECT}-paulwaat-videos}"
+SERVICE="${SERVICE:-stroll}"
+BUCKET="${BUCKET:-${PROJECT}-stroll-videos}"
 MODEL="${GEMINI_MODEL:-gemini-3.5-flash}"
-SA="paulwaat-run@${PROJECT}.iam.gserviceaccount.com"
+SA="stroll-run@${PROJECT}.iam.gserviceaccount.com"
 
 echo "▸ Enabling APIs"
 gcloud services enable aiplatform.googleapis.com storage.googleapis.com iamcredentials.googleapis.com --project "$PROJECT"
 
 echo "▸ Service account (Gemini on Vertex AI + Cloud Storage, no API keys)"
 gcloud iam service-accounts describe "$SA" --project "$PROJECT" >/dev/null 2>&1 ||
-  gcloud iam service-accounts create paulwaat-run --display-name "Paulwaat Cloud Run" --project "$PROJECT"
+  gcloud iam service-accounts create stroll-run --display-name "Stroll Cloud Run" --project "$PROJECT"
 gcloud projects add-iam-policy-binding "$PROJECT" --member "serviceAccount:$SA" --role roles/aiplatform.user --condition=None >/dev/null
 # Lets the service sign upload URLs through the IAM signBlob API.
 gcloud iam service-accounts add-iam-policy-binding "$SA" --project "$PROJECT" \

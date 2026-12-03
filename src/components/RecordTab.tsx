@@ -126,7 +126,14 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     void startCamera();
     if (navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
-        (p) => setLocation({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+        (p) => {
+          const here = { lat: p.coords.latitude, lng: p.coords.longitude };
+          setLocation({ ...here, accuracy: p.coords.accuracy });
+          // Snap to the nearest station exit if you're within ~400 m of one.
+          const dist = (s: MetroStationExit) => Math.hypot(s.lat - here.lat, (s.lng - here.lng) * Math.cos((here.lat * Math.PI) / 180)) * 111_320;
+          const nearest = [...stations].sort((a, b) => dist(a) - dist(b))[0];
+          if (nearest && dist(nearest) < 400 && nearest.id !== selectedStationId) onSelectStation(nearest.id);
+        },
         () => undefined,
         { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 },
       );
@@ -235,7 +242,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     recorder.onstop = () => {
       const type = (recorder.mimeType || mimeType || 'video/webm').split(';')[0];
       const seconds = Math.min((Date.now() - startedAtRef.current) / 1000, MAX_VIDEO_DURATION_SECONDS);
-      const file = new File(chunksRef.current, `paulwaat-${Date.now()}.${type === 'video/mp4' ? 'mp4' : 'webm'}`, { type });
+      const file = new File(chunksRef.current, `stroll-${Date.now()}.${type === 'video/mp4' ? 'mp4' : 'webm'}`, { type });
       if (timerRef.current !== null) window.clearInterval(timerRef.current);
       timerRef.current = null;
       setIsRecording(false);

@@ -102,7 +102,7 @@ export function ComplaintDialog({ report, onClose }: ComplaintDialogProps) {
       '',
       `Requested action: ${draft.action}`,
       '',
-      'Submitted via Paulwaat (community walkability audit).',
+      'Submitted via Stroll (community walkability audit).',
     ].join('\n');
   }
 

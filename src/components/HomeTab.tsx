@@ -34,8 +34,8 @@ export function HomeTab({ reports, preferences, onTogglePreference, onAudit, onD
         <div className="flex items-center gap-2.5">
           <GoogleSpark size={32} />
           <div className="flex flex-col">
-            <span className="text-[22px] font-bold leading-7 tracking-[-0.3px]">Paulwaat</span>
-            <span className="text-[12px] leading-4 text-muted"><span lang="mr">पाऊलवाट</span> · footpath</span>
+            <span className="text-[22px] font-bold leading-7 tracking-[-0.3px]">Stroll</span>
+            <span className="text-[12px] leading-4 text-muted"><span lang="mr">पादचारी मार्ग</span> · footpaths for all</span>
           </div>
         </div>
         <button type="button" aria-label="Profile" className="h-10 w-10 rounded-full bg-tonal text-[16px] font-bold text-primary">A</button>

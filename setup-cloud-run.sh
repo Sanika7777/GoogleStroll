@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# One-time setup: first deploy of the Paulwaat prototype to Cloud Run (demo mode, no API keys)
+# One-time setup: first deploy of the Stroll prototype to Cloud Run (demo mode, no API keys)
 # plus a Cloud Build trigger so every push to GitHub `main` redeploys automatically.
 #
 #   ./setup-cloud-run.sh
 #
-# Deploys from GitHub Sanika7777/GoogleStroll (git remote "googlestroll") into project googlestroll.
-# Optional overrides: PROJECT, REGION (asia-south1), SERVICE (paulwaat), BRANCH (main).
+# Deploys from GitHub Sanika7777/GoogleStroll (git remote "googlestroll") into project hackathon-stroll (IDs may not contain "google").
+# Optional overrides: PROJECT, REGION (asia-south1), SERVICE (stroll), BRANCH (main).
 set -euo pipefail
 
-PROJECT="${PROJECT:-googlestroll}"
+PROJECT="${PROJECT:-hackathon-stroll}"
 REGION="${REGION:-asia-south1}"
-SERVICE="${SERVICE:-paulwaat}"
-REPO="paulwaat"
+SERVICE="${SERVICE:-stroll}"
+REPO="stroll"
 BRANCH="${BRANCH:-main}"
 PROJECT_NUMBER="$(gcloud projects describe "$PROJECT" --format 'value(projectNumber)')"
 BUILD_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
@@ -20,12 +20,12 @@ GH_OWNER="$(echo "$REMOTE" | sed -E 's#.*github.com[:/]([^/]+)/.*#\1#')"
 GH_REPO="$(echo "$REMOTE" | sed -E 's#.*github.com[:/][^/]+/([^/.]+)(\.git)?$#\1#')"
 
 echo "▸ Enabling Cloud Run, Cloud Build and Artifact Registry in $PROJECT"
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project "$PROJECT"
+gcloud services enable compute.googleapis.com run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com --project "$PROJECT"
 
 echo "▸ Docker image repository $REGION-docker.pkg.dev/$PROJECT/$REPO"
 gcloud artifacts repositories describe "$REPO" --location "$REGION" --project "$PROJECT" >/dev/null 2>&1 ||
   gcloud artifacts repositories create "$REPO" --repository-format docker --location "$REGION" --project "$PROJECT" \
-    --description "Paulwaat container images"
+    --description "Stroll container images"
 # Keep the 10 newest images so storage stays free-tier sized.
 gcloud artifacts repositories set-cleanup-policies "$REPO" --location "$REGION" --project "$PROJECT" --no-dry-run \
   --policy <(echo '[{"name":"keep-10","action":{"type":"Keep"},"mostRecentVersions":{"keepCount":10}},{"name":"delete-old","action":{"type":"Delete"},"condition":{"olderThan":"7d"}}]') >/dev/null

@@ -39,7 +39,7 @@ export function DeviceFrame() {
       <div className="absolute left-8 top-7 flex items-center gap-2.5">
         <GoogleSpark size={26} />
         <div>
-          <p className="text-[17px] font-bold leading-5 tracking-[-0.3px]">Paulwaat</p>
+          <p className="text-[17px] font-bold leading-5 tracking-[-0.3px]">Stroll</p>
           <p className="text-[12px] text-muted">Built with Gemini on Google Cloud</p>
         </div>
       </div>
@@ -61,7 +61,7 @@ export function DeviceFrame() {
 
           <div className="relative h-full w-full overflow-hidden rounded-[64px] bg-[#f0f4f9]">
             <iframe
-              title="Paulwaat app"
+              title="Stroll app"
               src={`${window.location.pathname}?device`}
               allow="camera; microphone; geolocation; clipboard-write; web-share; fullscreen"
               className="h-full w-full border-0"

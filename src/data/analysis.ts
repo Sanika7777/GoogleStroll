@@ -1,5 +1,5 @@
 export const MAX_VIDEO_DURATION_SECONDS = 30;
-export const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024;
+export const MAX_VIDEO_SIZE_BYTES = 100 * 1024 * 1024;
 
 export const ALLOWED_VIDEO_TYPES = [
   'video/mp4',

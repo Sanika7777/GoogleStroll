@@ -1,11 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
+import { Storage } from '@google-cloud/storage';
 import dotenv from 'dotenv';
 import express, { type ErrorRequestHandler } from 'express';
 import multer from 'multer';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_VIDEO_TYPES,
   MAX_VIDEO_DURATION_SECONDS,
@@ -19,11 +22,19 @@ import { getSupabaseClient } from './src/server/supabase.js';
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', true); // Cloud Run sits behind Google's front end; use the real client IP for rate limits.
+app.disable('x-powered-by');
 app.use(express.json({ limit: '128kb' }));
+app.use((_request, response, next) => {
+  response.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
+  response.setHeader('X-Content-Type-Options', 'nosniff');
+  response.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3001);
 const analysisRequests = new Map<string, number[]>();
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
-const RATE_LIMIT_REQUESTS = 5;
+const RATE_LIMIT_REQUESTS = 30; // per IP per window, shared by upload + analyse + complaint calls
 const auditUploads = multer({
   storage: multer.diskStorage({
     destination: tmpdir(),
@@ -443,389 +454,245 @@ app.post(
   },
 );
 
-app.post('/api/complaints/generate', analysisRateLimit, async (request, response) => {
-  const auditId = request.body?.auditId;
-  if (
-    typeof auditId !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      auditId,
-    )
-  ) {
-    respondError(response, 400, 'INVALID_AUDIT_ID', 'A valid audit ID is required.');
-    return;
-  }
+/* ───────────── Gemini on Vertex AI + Cloud Storage ─────────────
+ * On Cloud Run the service account authenticates automatically (ADC), so no API
+ * key is stored anywhere and usage bills to the project's credits.
+ * Locally: `gcloud auth application-default login` and set the same env vars. */
+const gcpProject = process.env.GOOGLE_CLOUD_PROJECT?.trim();
+const gcpLocation = process.env.GOOGLE_CLOUD_LOCATION?.trim() || 'global';
+const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
+const videoBucket = process.env.VIDEO_BUCKET?.trim() ? new Storage().bucket(process.env.VIDEO_BUCKET.trim()) : null;
+const genAI = gcpProject ? new GoogleGenAI({ vertexai: true, project: gcpProject, location: gcpLocation }) : null;
+const OBJECT_NAME = /^uploads\/[0-9a-f-]{36}\.(mp4|mov|webm)$/;
+const EXTENSION_BY_TYPE: Record<string, string> = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
 
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    respondError(
-      response,
-      503,
-      'SUPABASE_NOT_CONFIGURED',
-      'Complaint generation requires a saved audit in Supabase.',
-    );
-    return;
-  }
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    respondError(
-      response,
-      503,
-      'AI_NOT_CONFIGURED',
-      'Complaint drafting is unavailable until the server AI service is configured.',
-    );
-    return;
-  }
+app.get('/api/config', (_request, response) => {
+  response.json({
+    mapsApiKey: process.env.GOOGLE_MAPS_API_KEY?.trim() ?? '',
+    mapId: process.env.GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID',
+    ai: Boolean(genAI && videoBucket),
+    model: geminiModel,
+  });
+});
 
+// Step 1: hand the browser a short-lived signed URL so the video goes straight to
+// Cloud Storage (Cloud Run caps request bodies at 32 MB).
+app.post('/api/uploads', analysisRateLimit, async (request, response) => {
+  if (!videoBucket || !genAI) {
+    respondError(response, 503, 'AI_NOT_CONFIGURED', 'Video analysis is not configured on this server.');
+    return;
+  }
+  const mimeType = request.body?.mimeType;
+  const size = Number(request.body?.size);
+  const extension = typeof mimeType === 'string' ? EXTENSION_BY_TYPE[mimeType] : undefined;
+  if (!extension) {
+    respondError(response, 415, 'UNSUPPORTED_VIDEO_TYPE', 'Upload an MP4, MOV, or WebM video.');
+    return;
+  }
+  if (!Number.isFinite(size) || size <= 0 || size > MAX_VIDEO_SIZE_BYTES) {
+    respondError(response, 413, 'VIDEO_TOO_LARGE', `Videos must be ${MAX_VIDEO_SIZE_BYTES / 1048576} MB or smaller.`);
+    return;
+  }
+  const objectName = `uploads/${randomUUID()}.${extension}`;
   try {
-    const { data: audit, error } = await supabase
-      .from('audits')
-      .select(
-        'id, station_name, exit_label, line, walkability_score, summary, lat, lng, recorded_at, hazards(type, severity, timestamp_sec, description, affects)',
-      )
-      .eq('id', auditId)
-      .maybeSingle();
+    // ponytail: size is enforced after upload (metadata check in /api/analyse) + bucket lifecycle; add x-goog-content-length-range if abuse appears.
+    const [uploadUrl] = await videoBucket.file(objectName).getSignedUrl({
+      version: 'v4',
+      action: 'write',
+      expires: Date.now() + 10 * 60 * 1000,
+      contentType: mimeType,
+    });
+    response.json({ uploadUrl, objectName });
+  } catch (error) {
+    console.error('Could not sign upload URL.', error);
+    respondError(response, 502, 'UPLOAD_URL_FAILED', 'The upload could not be prepared. Please retry.');
+  }
+});
 
-    if (error) {
-      console.error('Could not load audit data for complaint drafting.');
-      respondError(response, 502, 'AUDIT_LOOKUP_FAILED', 'The selected report could not be loaded.');
+// Step 2: validate the stored clip, then let Gemini watch it straight from gs://.
+app.post('/api/analyse', analysisRateLimit, async (request, response) => {
+  if (!videoBucket || !genAI) {
+    respondError(response, 503, 'AI_NOT_CONFIGURED', 'Video analysis is not configured on this server.');
+    return;
+  }
+  const { objectName, mimeType } = request.body ?? {};
+  const claimedDuration = Number(request.body?.durationSeconds);
+  if (typeof objectName !== 'string' || !OBJECT_NAME.test(objectName) || EXTENSION_BY_TYPE[mimeType] !== objectName.split('.').pop()) {
+    respondError(response, 400, 'INVALID_UPLOAD', 'The uploaded video reference is invalid.');
+    return;
+  }
+
+  const file = videoBucket.file(objectName);
+  try {
+    const [metadata] = await file.getMetadata().catch(() => [null]);
+    const size = Number(metadata?.size ?? 0);
+    if (!metadata || size === 0) {
+      respondError(response, 400, 'VIDEO_NOT_FOUND', 'The video upload did not complete. Please retry.');
       return;
     }
-    if (!audit) {
-      respondError(response, 404, 'AUDIT_NOT_FOUND', 'The selected report was not found.');
+    if (size > MAX_VIDEO_SIZE_BYTES) {
+      await file.delete({ ignoreNotFound: true });
+      respondError(response, 413, 'VIDEO_TOO_LARGE', `Videos must be ${MAX_VIDEO_SIZE_BYTES / 1048576} MB or smaller.`);
       return;
     }
+    const [buffer] = await file.download();
+    if (!isAllowedVideoSignature(buffer, mimeType)) {
+      await file.delete({ ignoreNotFound: true });
+      respondError(response, 400, 'INVALID_VIDEO_FILE', 'The uploaded file is not a valid MP4, MOV, or WebM video.');
+      return;
+    }
+    // MediaRecorder output (WebM, fragmented MP4) often has no duration header; fall
+    // back to the client's timer, still capped at 30 s. The 100 MB cap bounds cost either way.
+    const parsed = getVideoDurationSeconds(buffer, mimeType);
+    const durationSeconds = parsed ?? (Number.isFinite(claimedDuration) ? claimedDuration : Number.NaN);
+    if (!(durationSeconds > 0) || durationSeconds > MAX_VIDEO_DURATION_SECONDS + 0.5) {
+      await file.delete({ ignoreNotFound: true });
+      respondError(response, 400, 'INVALID_VIDEO_DURATION', 'Videos must be 30 seconds or shorter.');
+      return;
+    }
+    const limit = Math.ceil(durationSeconds);
 
-    const genAI = new GoogleGenAI({ apiKey });
     const result = await genAI.models.generateContent({
-      model: process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
+      model: geminiModel,
       contents: [
         {
           role: 'user',
           parts: [
+            { fileData: { fileUri: `gs://${videoBucket.name}/${objectName}`, mimeType } },
             {
-              text: `Draft a concise, factual civic complaint from this human-reviewed walkability report. Do not invent jurisdiction, official names, laws, reference numbers, evidence, complainant identity, or a claim that a complaint was submitted. Only describe the provided hazards. Return JSON with exactly subject, impact_summary, requested_action as strings. Report data: ${JSON.stringify(
-                {
-                  station: audit.station_name,
-                  exit: audit.exit_label,
-                  line: audit.line,
-                  score: audit.walkability_score,
-                  summary: audit.summary,
-                  hazards: audit.hazards,
-                },
-              )}`,
+              text: `You are auditing pedestrian accessibility on a ${limit}-second phone video of the walk outside a Pune Metro station exit.
+Only report hazards that are clearly visible; never guess. If this is not primarily a footpath or pedestrian-route video, set is_footpath_video to false.
+For each hazard give: type (short title case name, e.g. "Broken paving slab"), severity 1-5 (5 = forces people onto the road or is dangerous), timestamp_sec (0-${limit}, when it is most visible), description (one concrete sentence with approximate size or distance), affects (subset of wheelchair, elderly, pram, visually_impaired).
+walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary is two short plain sentences naming the worst problems and who they hurt.`,
             },
           ],
         },
       ],
       config: {
+        temperature: 0.2,
         responseMimeType: 'application/json',
         responseJsonSchema: {
           type: 'object',
           properties: {
-            subject: { type: 'string' },
-            impact_summary: { type: 'string' },
-            requested_action: { type: 'string' },
+            is_footpath_video: { type: 'boolean' },
+            walkability_score: { type: 'integer', minimum: 0, maximum: 100 },
+            summary: { type: 'string' },
+            hazards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  type: { type: 'string' },
+                  severity: { type: 'integer', minimum: 1, maximum: 5 },
+                  timestamp_sec: { type: 'number', minimum: 0, maximum: limit },
+                  description: { type: 'string' },
+                  affects: { type: 'array', items: { type: 'string', enum: ['wheelchair', 'elderly', 'pram', 'visually_impaired'] } },
+                },
+                required: ['type', 'severity', 'timestamp_sec', 'description', 'affects'],
+              },
+            },
           },
-          required: ['subject', 'impact_summary', 'requested_action'],
+          required: ['is_footpath_video', 'walkability_score', 'summary', 'hazards'],
         },
       },
     });
 
-    let draft: unknown;
+    let parsedResult: unknown;
     try {
-      draft = JSON.parse(result.text ?? '');
+      parsedResult = JSON.parse(result.text ?? '');
     } catch {
-      respondError(
-        response,
-        502,
-        'INVALID_AI_RESPONSE',
-        'The complaint service returned an unreadable draft. Please retry.',
-      );
+      respondError(response, 502, 'INVALID_AI_RESPONSE', 'Gemini returned an unreadable response. Please retry.');
       return;
     }
+    try {
+      response.json({
+        analysis: validateAnalysisResult(parsedResult, limit),
+        objectName,
+        verification_notice: 'AI findings are suggestions and must be reviewed by a person.',
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Gemini returned invalid findings.';
+      const notFootpath = message.includes('not recognized as a footpath');
+      if (notFootpath) await file.delete({ ignoreNotFound: true });
+      respondError(response, notFootpath ? 422 : 502, notFootpath ? 'NOT_A_FOOTPATH_VIDEO' : 'INVALID_AI_RESPONSE', notFootpath ? 'This doesn’t look like a footpath. Point the camera at the path ahead and try again.' : message);
+    }
+  } catch (error) {
+    console.error('Gemini video analysis failed.', error);
+    respondError(response, 502, 'ANALYSIS_FAILED', 'Video analysis failed. Please try again.');
+  }
+});
 
-    if (!draft || typeof draft !== 'object') {
+const LANGUAGE_NAMES: Record<string, string> = { en: 'English', mr: 'Marathi (Devanagari script)', hi: 'Hindi (Devanagari script)' };
+
+app.post('/api/complaints/generate', analysisRateLimit, async (request, response) => {
+  if (!genAI) {
+    respondError(response, 503, 'AI_NOT_CONFIGURED', 'Complaint drafting is not configured on this server.');
+    return;
+  }
+  const { report, language, recipient } = request.body ?? {};
+  const hazards = Array.isArray(report?.hazards) ? report.hazards.slice(0, 20) : [];
+  if (
+    !LANGUAGE_NAMES[language] ||
+    typeof recipient !== 'string' || recipient.length > 120 ||
+    typeof report?.stationName !== 'string' || report.stationName.length > 150 ||
+    typeof report?.exitLabel !== 'string' || report.exitLabel.length > 200 ||
+    !hazards.every((h: unknown) => h && typeof h === 'object' && typeof (h as { type?: unknown }).type === 'string')
+  ) {
+    respondError(response, 400, 'INVALID_REPORT', 'The report details are invalid.');
+    return;
+  }
+
+  try {
+    const result = await genAI.models.generateContent({
+      model: geminiModel,
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `Write a short, factual civic complaint in ${LANGUAGE_NAMES[language]} to ${recipient} about the pedestrian route at a Pune Metro exit, based only on this human-reviewed audit. Do not invent laws, reference numbers, names, measurements or hazards that are not listed.
+Return JSON: subject (one line, under 15 words, names the station and exit), impact (one or two sentences: who is forced into danger and how), action (one sentence: the specific repair requested, with a 30-day timeline).
+Audit: ${JSON.stringify({ station: report.stationName, exit: report.exitLabel, line: report.line, walkability: report.walkabilityScore, summary: report.summary, hazards: hazards.map((h: Record<string, unknown>) => ({ type: h.type, severity: h.severity, description: h.description, affects: h.affects })) })}`,
+            },
+          ],
+        },
+      ],
+      config: {
+        temperature: 0.3,
+        responseMimeType: 'application/json',
+        responseJsonSchema: {
+          type: 'object',
+          properties: { subject: { type: 'string' }, impact: { type: 'string' }, action: { type: 'string' } },
+          required: ['subject', 'impact', 'action'],
+        },
+      },
+    });
+    const draft = JSON.parse(result.text ?? '') as Record<string, unknown>;
+    const fields = ['subject', 'impact', 'action'] as const;
+    if (!fields.every((key) => typeof draft[key] === 'string' && (draft[key] as string).trim() && (draft[key] as string).length <= 2000)) {
       respondError(response, 502, 'INVALID_AI_RESPONSE', 'The complaint draft was invalid.');
       return;
     }
-    const fields = draft as Record<string, unknown>;
-    if (
-      typeof fields.subject !== 'string' ||
-      typeof fields.impact_summary !== 'string' ||
-      typeof fields.requested_action !== 'string' ||
-      fields.subject.trim().length === 0 ||
-      fields.subject.length > 300 ||
-      fields.impact_summary.trim().length === 0 ||
-      fields.impact_summary.length > 2000 ||
-      fields.requested_action.trim().length === 0 ||
-      fields.requested_action.length > 2000
-    ) {
-      respondError(response, 502, 'INVALID_AI_RESPONSE', 'The complaint draft was invalid.');
-      return;
-    }
-
     response.json({
-      complaint: {
-        subject: fields.subject.trim(),
-        impact_summary: fields.impact_summary.trim(),
-        requested_action: fields.requested_action.trim(),
-      },
-      audit: {
-        stationName: audit.station_name,
-        exitLabel: audit.exit_label,
-        line: audit.line,
-        lat: audit.lat,
-        lng: audit.lng,
-        recordedAt: audit.recorded_at,
-        hazards: audit.hazards ?? [],
-      },
+      complaint: { subject: (draft.subject as string).trim(), impact: (draft.impact as string).trim(), action: (draft.action as string).trim() },
       notice: 'This is an editable draft and has not been submitted to any authority.',
     });
-  } catch {
-    console.error('Gemini complaint drafting failed.');
+  } catch (error) {
+    console.error('Gemini complaint drafting failed.', error);
     respondError(response, 502, 'COMPLAINT_GENERATION_FAILED', 'The complaint draft could not be generated.');
   }
 });
 
-app.post(
-  '/api/analyse',
-  analysisRateLimit,
-  express.raw({ type: '*/*', limit: MAX_VIDEO_SIZE_BYTES }),
-  async (request, response) => {
-    const mimeType = request.header('content-type')?.split(';')[0].trim();
-    const durationSeconds = Number(
-      request.header('x-video-duration-seconds'),
-    );
-
-    if (
-      !mimeType ||
-      !ALLOWED_VIDEO_TYPES.includes(mimeType as (typeof ALLOWED_VIDEO_TYPES)[number])
-    ) {
-      response.status(415).json({
-        error: {
-          code: 'UNSUPPORTED_VIDEO_TYPE',
-          message: 'Upload an MP4, MOV, or WebM video.',
-        },
-      });
-      return;
-    }
-
-    if (!Buffer.isBuffer(request.body) || request.body.length === 0) {
-      response.status(400).json({
-        error: {
-          code: 'EMPTY_VIDEO',
-          message: 'Choose a video before starting analysis.',
-        },
-      });
-      return;
-    }
-
-    if (
-      request.body.length > MAX_VIDEO_SIZE_BYTES ||
-      !isAllowedVideoSignature(request.body, mimeType)
-    ) {
-      response.status(400).json({
-        error: {
-          code: 'INVALID_VIDEO_FILE',
-          message: 'The uploaded file is not a valid supported video or exceeds 50 MB.',
-        },
-      });
-      return;
-    }
-
-    const actualDurationSeconds = getVideoDurationSeconds(request.body, mimeType);
-    if (
-      !actualDurationSeconds ||
-      actualDurationSeconds > MAX_VIDEO_DURATION_SECONDS ||
-      !Number.isFinite(durationSeconds) ||
-      Math.abs(durationSeconds - actualDurationSeconds) > 0.5
-    ) {
-      response.status(400).json({
-        error: {
-          code: 'INVALID_VIDEO_DURATION',
-          message:
-            'Video duration could not be verified or exceeds the 30-second limit.',
-        },
-      });
-      return;
-    }
-
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      response.status(503).json({
-        error: {
-          code: 'AI_NOT_CONFIGURED',
-          message: 'Video analysis is unavailable until the server is configured.',
-        },
-      });
-      return;
-    }
-
-    const fileExtension =
-      mimeType === 'video/quicktime'
-        ? '.mov'
-        : mimeType === 'video/webm'
-          ? '.webm'
-          : '.mp4';
-    let temporaryDirectory: string | undefined;
-    let genAI: GoogleGenAI | undefined;
-    let uploadedFileName: string | undefined;
-
-    try {
-      temporaryDirectory = await mkdtemp(
-        path.join(tmpdir(), 'paulwaat-video-'),
-      );
-      const videoPath = path.join(temporaryDirectory, `upload${fileExtension}`);
-      const analysisClient = new GoogleGenAI({ apiKey });
-      genAI = analysisClient;
-      await writeFile(videoPath, request.body);
-      const uploadedFile = await analysisClient.files.upload({
-        file: videoPath,
-        config: { mimeType },
-      });
-
-      if (!uploadedFile.name || !uploadedFile.uri) {
-        throw new Error('Video upload did not return a usable file reference.');
-      }
-      uploadedFileName = uploadedFile.name;
-
-      let activeFile = uploadedFile;
-      const processingDeadline = Date.now() + 120_000;
-      while (activeFile.state === 'PROCESSING' && Date.now() < processingDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-        activeFile = await analysisClient.files.get({ name: uploadedFile.name });
-      }
-      if (activeFile.state !== 'ACTIVE') {
-        response.status(422).json({
-          error: {
-            code: 'VIDEO_PROCESSING_FAILED',
-            message: 'The video could not be prepared for analysis. Try another video.',
-          },
-        });
-        return;
-      }
-
-      const result = await analysisClient.models.generateContent({
-        model: process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                text: `Analyze this real video of a pedestrian route near a Pune Metro exit. Do not infer hazards that are not visible. If it is not primarily a footpath or pedestrian-route video, return is_footpath_video false. Return JSON with exactly these fields: is_footpath_video (boolean), walkability_score (integer 0-100), summary (string), hazards (array of {type (short string), severity (integer 1-5), timestamp_sec (number from 0 to ${actualDurationSeconds}), description (string), affects (array containing only wheelchair, elderly, pram, visually_impaired)}). Use timestamps within the stated ${actualDurationSeconds}-second video. If no hazards are clearly visible, return an empty hazards array.`,
-              },
-              {
-                fileData: {
-                  fileUri: uploadedFile.uri,
-                  mimeType,
-                },
-              },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          responseJsonSchema: {
-            type: 'object',
-            properties: {
-              is_footpath_video: { type: 'boolean' },
-              walkability_score: { type: 'integer', minimum: 0, maximum: 100 },
-              summary: { type: 'string' },
-              hazards: {
-                type: 'array',
-                items: {
-                  type: 'object',
-                  properties: {
-                    type: { type: 'string' },
-                    severity: { type: 'integer', minimum: 1, maximum: 5 },
-                    timestamp_sec: { type: 'number', minimum: 0, maximum: actualDurationSeconds },
-                    description: { type: 'string' },
-                    affects: {
-                      type: 'array',
-                      items: {
-                        type: 'string',
-                        enum: ['wheelchair', 'elderly', 'pram', 'visually_impaired'],
-                      },
-                    },
-                  },
-                  required: ['type', 'severity', 'timestamp_sec', 'description', 'affects'],
-                },
-              },
-            },
-            required: ['is_footpath_video', 'walkability_score', 'summary', 'hazards'],
-          },
-        },
-      });
-
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(result.text ?? '');
-      } catch {
-        response.status(502).json({
-          error: {
-            code: 'INVALID_AI_RESPONSE',
-            message: 'The analysis service returned an unreadable response. Please retry.',
-          },
-        });
-        return;
-      }
-
-      try {
-        response.json({
-          analysis: validateAnalysisResult(parsed, actualDurationSeconds),
-          verification_notice:
-            'AI findings are suggestions and must be reviewed by a person.',
-        });
-      } catch (error) {
-        const message =
-          error instanceof Error
-            ? error.message
-            : 'The analysis service returned invalid findings.';
-        const notFootpath = message.includes('not recognized as a footpath');
-        response.status(notFootpath ? 422 : 502).json({
-          error: {
-            code: notFootpath ? 'NOT_A_FOOTPATH_VIDEO' : 'INVALID_AI_RESPONSE',
-            message,
-          },
-        });
-      }
-    } catch {
-      console.error('Gemini video analysis failed.');
-      response.status(502).json({
-        error: {
-          code: 'ANALYSIS_FAILED',
-          message: 'Video analysis failed. Please try again.',
-        },
-      });
-    } finally {
-      if (uploadedFileName && genAI) {
-        try {
-          await genAI.files.delete({ name: uploadedFileName });
-        } catch {
-          console.error('Could not remove temporary Gemini video.');
-        }
-      }
-      if (temporaryDirectory) {
-        try {
-          await rm(temporaryDirectory, { recursive: true, force: true });
-        } catch {
-          console.error('Could not remove temporary video file.');
-        }
-      }
-    }
-  },
-);
-
 const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
   if (error?.type === 'entity.too.large') {
-    respondError(response, 413, 'VIDEO_TOO_LARGE', 'Video files must be 50 MB or smaller.');
+    respondError(response, 413, 'VIDEO_TOO_LARGE', `Video files must be ${MAX_VIDEO_SIZE_BYTES / 1048576} MB or smaller.`);
     return;
   }
   if (error instanceof multer.MulterError) {
     const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
     const message =
       error.code === 'LIMIT_FILE_SIZE'
-        ? 'Video files must be 50 MB or smaller.'
+        ? `Video files must be ${MAX_VIDEO_SIZE_BYTES / 1048576} MB or smaller.`
         : 'The uploaded form contains invalid fields.';
     respondError(response, status, error.code, message);
     return;
@@ -834,6 +701,13 @@ const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => 
   console.error('API request failed.');
   respondError(response, 500, 'INTERNAL_ERROR', 'The request could not be completed.');
 };
+
+// Production: serve the built app from the same origin (no CORS, one Cloud Run service).
+const distDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'dist');
+if (existsSync(distDir)) {
+  app.use(express.static(distDir, { index: false, maxAge: '1h', setHeaders: (res, file) => file.includes(`${path.sep}assets${path.sep}`) && res.setHeader('Cache-Control', 'public, max-age=31536000, immutable') }));
+  app.get(/^(?!\/api\/).*/, (_request, response) => response.sendFile(path.join(distDir, 'index.html')));
+}
 
 app.use(errorHandler);
 

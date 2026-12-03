@@ -1,42 +1,38 @@
-import { scoreTone } from '../data/mobile';
+import { tone } from './icons';
 
 interface ScoreRingProps {
   score: number;
   size?: number;
-  label?: string;
-  valueLabel?: string;
+  caption?: string;
 }
 
-export function ScoreRing({ score, size = 84, label = 'Walkability score', valueLabel = '/ 100' }: ScoreRingProps) {
-  const tone = scoreTone(score);
-  const radius = 34;
-  const circumference = 2 * Math.PI * radius;
-  const clampedScore = Math.min(100, Math.max(0, score));
+export function ScoreRing({ score, size = 84, caption = '/100' }: ScoreRingProps) {
+  const value = Math.min(100, Math.max(0, Math.round(score)));
+  const t = tone(value);
+  const stroke = size >= 96 ? 10 : 9;
+  const r = size / 2 - stroke / 2 - 1;
+  const c = 2 * Math.PI * r;
 
   return (
-    <div
-      className="relative shrink-0"
-      style={{ width: size, height: size }}
-      role="img"
-      aria-label={`${label} ${clampedScore} ${valueLabel === '/ 100' ? 'out of 100' : valueLabel}, ${tone.label}`}
-    >
-      <svg viewBox="0 0 80 80" className="h-full w-full -rotate-90">
-        <circle cx="40" cy="40" r={radius} fill="none" stroke="#e4e9f0" strokeWidth="7" />
+    <div className="relative shrink-0" style={{ width: size, height: size }} role="img" aria-label={`Walkability ${value} out of 100, ${t.word}`}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={t.track} strokeWidth={stroke} />
         <circle
-          cx="40"
-          cy="40"
-          r={radius}
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
           fill="none"
-          stroke={tone.color}
-          strokeWidth="7"
+          stroke={t.ring}
+          strokeWidth={stroke}
           strokeLinecap="round"
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - clampedScore / 100)}
+          strokeDasharray={`${(c * value) / 100} ${c}`}
+          transform={`rotate(-90 ${size / 2} ${size / 2})`}
+          style={{ transition: 'stroke-dasharray .6s cubic-bezier(.2,0,0,1)' }}
         />
       </svg>
       <span className="absolute inset-0 flex flex-col items-center justify-center">
-        <strong className="font-code text-[21px] leading-none text-[#1f1f1f]">{clampedScore}</strong>
-        <span className="mt-1 text-[9px] font-medium text-[#5f6368]">{valueLabel}</span>
+        <span className="font-bold leading-none" style={{ fontSize: size >= 96 ? 30 : 26 }}>{value}</span>
+        <span className="text-[11px] text-muted">{caption}</span>
       </span>
     </div>
   );

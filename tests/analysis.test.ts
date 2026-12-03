@@ -80,7 +80,7 @@ test('rejects scores and severities outside their allowed ranges', () => {
 
 test('creates clearly labeled demo findings within the selected video duration', () => {
   const analysis = createMockAnalysis(9);
-  assert.match(analysis.summary, /Demo analysis only/);
+  assert.match(analysis.summary, /Sample findings/);
   assert.ok(analysis.hazards.every((hazard) => hazard.timestamp_sec <= 9));
 });
 

@@ -1,6 +1,5 @@
-import { ChevronDown, ChevronUp, FileText, MapPin, Sparkles } from 'lucide-react';
 import { useState } from 'react';
-import { ScoreRing } from './ScoreRing';
+import { relativeDay } from '../data/mobile';
 import type { AuditReportItem } from '../data/stations';
 
 interface ReportsTabProps {
@@ -11,144 +10,122 @@ interface ReportsTabProps {
   onDeleteReport: (id: string) => void;
 }
 
-type ReportTab = 'Open' | 'Resolved';
+const STAGE_COLORS = ['#4285F4', '#FBBC04', '#EA4335', '#34A853'];
+const STAGE_CHIPS: Record<number, [string, string, string]> = {
+  0: ['Posted', '#F0F4F9', '#444746'],
+  1: ['Sent', '#E8F0FE', '#0B57D0'],
+  2: ['Seen', '#FEF7E0', '#7A5900'],
+  3: ['In progress', '#FCE8E6', '#B3261E'],
+  4: ['Fixed', '#E6F4EA', '#146C2E'],
+};
 
-function progressForStatus(status: AuditReportItem['status']) {
-  if (status === 'Fixed') return 100;
-  if (status === 'In progress') return 72;
-  if (status === 'Seen') return 48;
-  if (status === 'Sent') return 26;
-  return 12;
+function stage(status: AuditReportItem['status']) {
+  return { Draft: 0, Queued: 0, Submitted: 0, Sent: 1, Seen: 2, 'In progress': 3, Fixed: 4 }[status];
 }
 
-function statusStyle(status: AuditReportItem['status']) {
-  if (status === 'Fixed') return 'bg-[#e8f5e9] text-[#137333]';
-  if (status === 'In progress') return 'bg-[#e8f0fe] text-[#174ea6]';
-  if (status === 'Seen') return 'bg-[#fff4ce] text-[#795900]';
-  return 'bg-[#f1f3f4] text-[#444746]';
-}
+// ponytail: guardian level is a demo baseline (12 audits) + this browser's reports; move server-side with accounts.
+const BASELINE = { audits: 12, hazards: 31, fixed: 4 };
 
 export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMap, onDeleteReport }: ReportsTabProps) {
-  const [tab, setTab] = useState<ReportTab>('Open');
+  const [tab, setTab] = useState<'open' | 'done'>('open');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const openCount = reports.filter((report) => report.status !== 'Fixed').length;
-  const resolvedCount = reports.length - openCount;
-  const filtered = reports.filter((report) => tab === 'Resolved' ? report.status === 'Fixed' : report.status !== 'Fixed');
-  const userReports = reports.filter((report) => !report.isDemo);
-  const userSubmitted = userReports.length;
-  const hazardCount = userReports.reduce((sum, report) => sum + (report.hazards?.length ?? 0), 0);
-  const fixedCount = userReports.reduce((sum, report) => sum + (report.fixedHazardIds?.length ?? 0), 0);
-  const level = Math.floor((12 + userSubmitted) / 5) + 1;
-  const levelProgress = ((12 + userSubmitted) % 5) * 20;
+  const mine = reports.filter((r) => !r.isDemo);
+  const audits = BASELINE.audits + mine.length;
+  const hazards = BASELINE.hazards + mine.reduce((n, r) => n + (r.hazards?.length ?? 0), 0);
+  const fixed = BASELINE.fixed + mine.reduce((n, r) => n + (r.fixedHazardIds?.length ?? 0), 0);
+  const level = Math.floor(audits / 5) + 1;
+  const toNext = 5 - (audits % 5);
+  const openCount = reports.filter((r) => r.status !== 'Fixed').length;
+  const list = reports.filter((r) => (tab === 'open') === (r.status !== 'Fixed'));
 
   return (
-    <div className="mx-auto max-w-[620px] space-y-4 pb-3">
-      <header className="px-1 pt-1">
-        <p className="text-xs font-semibold uppercase tracking-wide text-[#0b57d0]">Your contribution</p>
-        <h1 className="mt-1 text-[26px] font-semibold tracking-tight text-[#1f1f1f]">My Reports</h1>
-        <p className="mt-1 text-sm text-[#5f6368]">Track the footpaths you’ve helped improve.</p>
-      </header>
+    <main className="flex flex-col gap-3.5 px-5 pb-[calc(var(--sab)+112px)] pt-[calc(var(--sat)+2px)]">
+      <h1 className="pt-2 text-[28px] font-semibold leading-9 tracking-[-0.4px]">My reports</h1>
 
-      <section className="rounded-[26px] bg-[#0b57d0] p-4 text-white">
-        <div className="flex items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <p className="flex items-center gap-1.5 text-xs font-medium text-[#d3e3fd]"><Sparkles size={14} aria-hidden="true" /> FOOTPATH GUARDIAN</p>
-            <h2 className="mt-2 text-xl font-semibold">Level {level} Guardian</h2>
-            <p className="mt-1 text-xs text-[#d3e3fd]">{12 + userSubmitted} community audits · demo level</p>
-            <div className="mt-4 h-2 overflow-hidden rounded-full bg-white/25"><div className="h-full rounded-full bg-white" style={{ width: `${levelProgress || 16}%` }} /></div>
-            <p className="mt-1.5 text-[10px] text-[#d3e3fd]">{5 - ((12 + userSubmitted) % 5)} audits to next level</p>
+      <section className="flex flex-col gap-3.5 rounded-[28px] bg-white px-[18px] py-4">
+        <div className="flex items-center gap-3">
+          <span className="google-ring flex h-12 w-12 items-center justify-center rounded-full">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-white font-bold text-primary">L{level}</span>
+          </span>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[17px] font-semibold">Footpath Guardian</span>
+            <span className="text-[13px] text-muted">{toNext} more audit{toNext === 1 ? '' : 's'} to reach level {level + 1}</span>
           </div>
-          <div className="flex h-[84px] w-[84px] shrink-0 items-center justify-center rounded-full bg-white/15">
-            <ScoreRing score={levelProgress || 16} size={68} label="Guardian progress" valueLabel="%" />
-          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {[
+            { value: audits, label: 'audits', bg: '#E8F0FE', color: '#0B57D0' },
+            { value: hazards, label: 'hazards', bg: '#FCE8E6', color: '#B3261E' },
+            { value: fixed, label: 'fixed', bg: '#E6F4EA', color: '#146C2E' },
+          ].map((s) => (
+            <div key={s.label} className="flex flex-col rounded-2xl px-3 py-2.5" style={{ background: s.bg }}>
+              <span className="text-[22px] font-bold leading-7" style={{ color: s.color }}>{s.value}</span>
+              <span className="text-[12px] text-muted">{s.label}</span>
+            </div>
+          ))}
         </div>
       </section>
 
-      <section className="grid grid-cols-3 gap-2">
-        {[
-          { label: 'Audits', value: 12 + userSubmitted },
-          { label: 'Hazards', value: 31 + hazardCount },
-          { label: 'Fixed', value: 4 + fixedCount },
-        ].map((stat) => (
-          <article key={stat.label} className="rounded-[20px] border border-[#e2e7ef] bg-white p-3 text-center">
-            <p className="font-code text-[21px] font-semibold text-[#1f1f1f]">{stat.value}</p>
-            <p className="mt-0.5 text-[11px] text-[#5f6368]">{stat.label}</p>
-          </article>
+      <div role="tablist" className="flex gap-2">
+        {([['open', `Open (${openCount})`], ['done', `Resolved (${reports.length - openCount})`]] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => setTab(id)}
+            className={`h-11 rounded-full border px-4 text-[14px] font-semibold ${tab === id ? 'border-selected bg-selected text-[#001D35]' : 'border-outline bg-white text-muted'}`}
+          >
+            {label}
+          </button>
         ))}
-      </section>
+      </div>
 
-      <div role="tablist" aria-label="Report status" className="grid grid-cols-2 rounded-full bg-[#e8eaed] p-1">
-        {(['Open', 'Resolved'] as const).map((label) => {
-          const active = tab === label;
-          const count = label === 'Open' ? openCount : resolvedCount;
+      {list.length === 0 && (
+        <section className="flex flex-col items-center gap-3 rounded-[20px] bg-white px-5 py-8 text-center">
+          <p className="text-[15px] font-semibold">No {tab === 'open' ? 'open' : 'resolved'} reports yet</p>
+          <button type="button" onClick={onStartNewAudit} className="h-11 rounded-full bg-primary px-5 text-[14px] font-semibold text-white">Record a walk</button>
+        </section>
+      )}
+
+      <div className="flex flex-col gap-2.5">
+        {list.map((report) => {
+          const st = stage(report.status);
+          const [chip, bg, fg] = STAGE_CHIPS[st];
+          const n = report.hazards?.length ?? 0;
+          const when = st === 4 ? `fixed ${relativeDay(report.recordedAt)}` : st === 0 ? `posted ${relativeDay(report.recordedAt)}` : `sent ${relativeDay(report.recordedAt)}`;
+          const expanded = expandedId === report.id;
           return (
-            <button key={label} type="button" role="tab" aria-selected={active} onClick={() => setTab(label)} className={`min-h-11 rounded-full text-sm font-semibold ${active ? 'bg-white text-[#1f1f1f] shadow-sm' : 'text-[#5f6368]'}`}>
-              {label} <span className="ml-1 text-xs">{count}</span>
-            </button>
+            <article key={report.id} className="rounded-[20px] bg-white">
+              <button type="button" onClick={() => setExpandedId(expanded ? null : report.id)} aria-expanded={expanded} className="flex w-full flex-col gap-2.5 px-4 py-3.5 text-left">
+                <span className="flex w-full items-start justify-between gap-2.5">
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="truncate text-[15px] font-semibold">{report.stationName} · {report.exitLabel.split(' · ')[0]}</span>
+                    <span className="text-[12px] text-muted">{report.recipient ?? 'PMC'} · {n} hazard{n === 1 ? '' : 's'} · {when}</span>
+                  </span>
+                  <span className="shrink-0 rounded-xl px-2.5 py-1 text-[12px] font-semibold" style={{ background: bg, color: fg }}>{chip}</span>
+                </span>
+                <span className="flex w-full gap-1" aria-hidden="true">
+                  {STAGE_COLORS.map((c, i) => <span key={c} className="h-1.5 flex-1 rounded-full" style={{ background: i < st ? c : '#E9EEF6' }} />)}
+                </span>
+                <span className="flex w-full justify-between text-[11px] text-muted"><span>Sent</span><span>Seen</span><span>In progress</span><span>Fixed</span></span>
+              </button>
+              {expanded && (
+                <div className="animate-sheet flex flex-col gap-2 border-t border-hairline px-4 py-3">
+                  {report.summary && <p className="text-[13px] leading-[1.45] text-muted">{report.summary}</p>}
+                  <div className="flex gap-2">
+                    <button type="button" onClick={() => onViewMap(report.stationId)} className="h-10 rounded-full border border-outline px-4 text-[13px] font-semibold text-primary">View on map</button>
+                    <button type="button" onClick={() => onOpenComplaint(report)} className="h-10 flex-1 rounded-full bg-primary px-4 text-[13px] font-semibold text-white">Complaint draft</button>
+                  </div>
+                  {!report.isDemo && (
+                    <button type="button" onClick={() => onDeleteReport(report.id)} className="h-10 self-start rounded-full px-2 text-[13px] font-semibold text-[#B3261E]">Delete report</button>
+                  )}
+                </div>
+              )}
+            </article>
           );
         })}
       </div>
-
-      <p className="rounded-xl bg-[#e8f0fe] px-3 py-2.5 text-xs leading-5 text-[#174ea6]">
-        Sample reports are illustrative, not verified. Reports you submit stay in this browser.
-      </p>
-
-      {filtered.length === 0 ? (
-        <section className="rounded-[24px] border border-[#e2e7ef] bg-white px-5 py-9 text-center">
-          <FileText size={28} className="mx-auto text-[#8a8d91]" aria-hidden="true" />
-          <h2 className="mt-3 font-semibold text-[#1f1f1f]">No {tab.toLowerCase()} reports</h2>
-          <p className="mt-1 text-sm text-[#5f6368]">Your audit history will appear here.</p>
-          <button type="button" onClick={onStartNewAudit} className="mt-4 min-h-11 rounded-full bg-[#0b57d0] px-5 text-sm font-semibold text-white">Record an audit</button>
-        </section>
-      ) : (
-        <div className="space-y-3">
-          {filtered.map((report) => {
-            const expanded = expandedId === report.id;
-            const progress = progressForStatus(report.status);
-            return (
-              <article key={report.id} className="overflow-hidden rounded-[24px] border border-[#e2e7ef] bg-white">
-                <button type="button" onClick={() => setExpandedId(expanded ? null : report.id)} aria-expanded={expanded} className="flex min-h-[82px] w-full items-center gap-3 p-4 text-left active:bg-[#f8fafd]">
-                  <ScoreRing score={report.walkabilityScore ?? 0} size={58} />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-semibold text-[#1f1f1f]">{report.stationName} · {report.exitLabel}</span>
-                    <span className="mt-1 block text-xs text-[#5f6368]">{report.createdAt} · {report.hazards?.length ?? 0} hazards</span>
-                    <span className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-[10px] font-semibold ${statusStyle(report.status)}`}>{report.status}</span>
-                  </span>
-                  <span className="flex h-10 w-10 items-center justify-center text-[#747775]">{expanded ? <ChevronUp size={18} aria-hidden="true" /> : <ChevronDown size={18} aria-hidden="true" />}</span>
-                </button>
-                <div className="px-4 pb-4">
-                  <div className="flex items-center justify-between text-[10px] text-[#5f6368]"><span>Sent</span><span>Seen</span><span>In progress</span><span>Fixed</span></div>
-                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#e8eaed]"><div className={`h-full rounded-full ${report.status === 'Fixed' ? 'bg-[#34a853]' : 'bg-[#4285f4]'}`} style={{ width: `${progress}%` }} /></div>
-                </div>
-                {expanded && (
-                  <div className="border-t border-[#edf0f4] bg-[#fbfcfe] p-4">
-                    <p className="text-xs leading-5 text-[#444746]">{report.summary ?? report.notes}</p>
-                    {report.hazards?.length ? (
-                      <ul className="mt-3 space-y-2">
-                        {report.hazards.map((hazard, index) => (
-                          <li key={`${report.id}-${index}`} className="rounded-2xl border border-[#e2e7ef] bg-white p-3">
-                            <p className="text-sm font-semibold text-[#1f1f1f]">{hazard.type}</p>
-                            <p className="mt-1 text-xs text-[#5f6368]">Severity {hazard.severity}/5 · Video {hazard.timestamp_sec}s</p>
-                            <p className="mt-1 text-xs leading-5 text-[#444746]">{hazard.description}</p>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : null}
-                    <div className="mt-3 grid grid-cols-2 gap-2">
-                      <button type="button" onClick={() => onViewMap(report.stationId)} className="flex min-h-11 items-center justify-center gap-1 rounded-full border border-[#c4c7c5] text-xs font-semibold text-[#1f1f1f]"><MapPin size={14} aria-hidden="true" /> View map</button>
-                      <button type="button" onClick={() => onOpenComplaint(report)} className="min-h-11 rounded-full bg-[#0b57d0] text-xs font-semibold text-white">Generate complaint</button>
-                    </div>
-                    {!report.isDemo && (
-                      <button type="button" onClick={() => onDeleteReport(report.id)} className="mt-2 min-h-11 w-full rounded-full text-xs font-semibold text-[#b3261e] active:bg-[#fce8e6]">Remove this local demo report</button>
-                    )}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      )}
-      <button type="button" onClick={onStartNewAudit} className="min-h-12 w-full rounded-full border border-[#c4c7c5] bg-white text-sm font-semibold text-[#0b57d0]">+ Record a new audit</button>
-    </div>
+    </main>
   );
 }

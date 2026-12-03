@@ -1,8 +1,6 @@
-import { Footprints } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { ComplaintDialog } from './components/ComplaintDialog';
-import { DashboardTab } from './components/DashboardTab';
 import { ExitsTab } from './components/ExitsTab';
 import { HomeTab } from './components/HomeTab';
 import { MapTab } from './components/MapTab';
@@ -186,98 +184,70 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-[100dvh] bg-[#f0f4f9] text-[#1f1f1f]">
-      {activeTab !== 'record' && !complaintReport && (
-        <header className="sticky top-0 z-30 border-b border-[#e5e8ed] bg-[#f0f4f9]/95 backdrop-blur-md">
-          <div className="mx-auto flex h-[62px] max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-10 w-10 items-center justify-center rounded-[15px] bg-[#0b57d0] text-white"><Footprints size={21} aria-hidden="true" /></span>
-              <div>
-                <p className="font-display text-[17px] font-semibold leading-5 tracking-tight text-[#1f1f1f]">Paulwaat</p>
-                <p lang="mr" className="text-[10px] leading-3 text-[#5f6368]">पादचारी मार्ग, सर्वांसाठी</p>
-              </div>
-            </div>
-            <span className="rounded-full border border-[#d6e2f5] bg-white px-3 py-1.5 text-[10px] font-semibold text-[#174ea6]">Demo data</span>
-          </div>
-        </header>
+    <div className="min-h-dvh bg-surface text-ink">
+      {storageWarning && activeTab !== 'record' && !complaintReport && (
+        <p role="status" className="fixed inset-x-4 top-[calc(var(--sat)+8px)] z-50 rounded-2xl bg-[#FEF7E0] px-4 py-3 text-[12px] leading-5 text-[#7A5900] shadow-[0_2px_6px_rgba(31,31,31,.15)]">{storageWarning}</p>
       )}
 
-      <main className={activeTab === 'record' ? '' : 'mx-auto max-w-6xl px-4 pb-28 pt-3 sm:px-6 sm:pt-5'}>
-        {storageWarning && activeTab !== 'record' && (
-          <p role="status" className="mx-auto mb-4 max-w-[620px] rounded-xl border border-[#f9ab00]/40 bg-[#fff4ce] px-4 py-3 text-xs leading-5 text-[#6b5200]">{storageWarning}</p>
-        )}
-
-        {activeTab === 'home' && (
-          <>
-            <div className="lg:hidden">
-              <HomeTab
-                reports={reports}
-                preferences={preferences}
-                onTogglePreference={togglePreference}
-                onAudit={handleAuditStation}
-                onDetails={handleOpenExit}
-                onSeeMap={() => setActiveTab('map')}
-              />
-            </div>
-            <div className="hidden lg:block">
-              <DashboardTab
-                reports={reports}
-                stations={PUNE_METRO_EXITS}
-                onRecord={() => setActiveTab('record')}
-                onOpenMap={() => setActiveTab('map')}
-                onOpenReports={() => setActiveTab('reports')}
-              />
-            </div>
-          </>
-        )}
-        {activeTab === 'record' && (
-          <RecordTab
-            stations={PUNE_METRO_EXITS}
-            selectedStationId={selectedStationId}
-            preferences={preferences}
-            onSelectStation={setSelectedStationId}
-            onSaveReport={handleSaveReport}
-            onPostToMap={() => setActiveTab('map')}
-            onGenerateComplaint={setComplaintReport}
-            onClose={() => setActiveTab('home')}
-          />
-        )}
-        {activeTab === 'map' && (
-          <MapTab
-            stations={PUNE_METRO_EXITS}
-            hazards={hazards}
-            selectedStationId={selectedStationId}
-            preferences={preferences}
-            onSelectStation={setSelectedStationId}
-            onAuditStation={handleAuditStation}
-            onOpenExit={handleOpenExit}
-            onMarkFixed={handleMarkHazardFixed}
-            onConfirmHazard={handleConfirmHazard}
-          />
-        )}
-        {activeTab === 'reports' && (
-          <ReportsTab
-            reports={reports}
-            onDeleteReport={handleDeleteReport}
-            onStartNewAudit={() => setActiveTab('record')}
-            onOpenComplaint={setComplaintReport}
-            onViewMap={(stationId) => {
-              setSelectedStationId(stationId);
-              setActiveTab('map');
-            }}
-          />
-        )}
-        {activeTab === 'exits' && (
-          <ExitsTab
-            selectedStationId={selectedStationId}
-            stations={PUNE_METRO_EXITS}
-            onSelectStation={setSelectedStationId}
-            onBack={() => setActiveTab('home')}
-            onAudit={handleAuditStation}
-            onReport={handleReportExit}
-          />
-        )}
-      </main>
+      {activeTab === 'home' && (
+        <HomeTab
+          reports={reports}
+          preferences={preferences}
+          onTogglePreference={togglePreference}
+          onAudit={handleAuditStation}
+          onDetails={handleOpenExit}
+          onSeeMap={() => setActiveTab('map')}
+        />
+      )}
+      {activeTab === 'record' && (
+        <RecordTab
+          stations={PUNE_METRO_EXITS}
+          selectedStationId={selectedStationId}
+          preferences={preferences}
+          onSelectStation={setSelectedStationId}
+          onSaveReport={handleSaveReport}
+          onPostToMap={() => setActiveTab('map')}
+          onGenerateComplaint={setComplaintReport}
+          onClose={() => setActiveTab('home')}
+        />
+      )}
+      {activeTab === 'map' && (
+        <MapTab
+          stations={PUNE_METRO_EXITS}
+          hazards={hazards}
+          reports={reports}
+          selectedStationId={selectedStationId}
+          preferences={preferences}
+          onSelectStation={setSelectedStationId}
+          onAuditStation={handleAuditStation}
+          onOpenExit={handleOpenExit}
+          onMarkFixed={handleMarkHazardFixed}
+          onConfirmHazard={handleConfirmHazard}
+        />
+      )}
+      {activeTab === 'reports' && (
+        <ReportsTab
+          reports={reports}
+          onDeleteReport={handleDeleteReport}
+          onStartNewAudit={() => setActiveTab('record')}
+          onOpenComplaint={setComplaintReport}
+          onViewMap={(stationId) => {
+            setSelectedStationId(stationId);
+            setActiveTab('map');
+          }}
+        />
+      )}
+      {activeTab === 'exits' && (
+        <ExitsTab
+          selectedStationId={selectedStationId}
+          stations={PUNE_METRO_EXITS}
+          reports={reports}
+          onSelectStation={setSelectedStationId}
+          onBack={() => setActiveTab('home')}
+          onAudit={handleAuditStation}
+          onReport={handleReportExit}
+        />
+      )}
 
       {activeTab !== 'record' && !complaintReport && (
         <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />

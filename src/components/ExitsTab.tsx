@@ -1,125 +1,116 @@
-import { ArrowLeft, ChevronRight, Sparkles } from 'lucide-react';
-import type { MetroStationExit } from '../data/stations';
-import { EXIT_SNAPSHOTS, scoreTone } from '../data/mobile';
-import { ScoreRing } from './ScoreRing';
+import { snapshotFor } from '../data/mobile';
+import { shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
+import { BackIcon, GeminiNote, tone } from './icons';
 
 interface ExitsTabProps {
   selectedStationId: string;
   stations: MetroStationExit[];
+  reports: AuditReportItem[];
   onSelectStation: (id: string) => void;
   onBack: () => void;
   onAudit: (id: string) => void;
   onReport: (id: string) => void;
 }
 
-export function ExitsTab({ selectedStationId, stations, onSelectStation, onBack, onAudit, onReport }: ExitsTabProps) {
-  const selectedStation = stations.find((station) => station.id === selectedStationId) ?? stations[0];
-  const exitOptions = selectedStation?.stationName === 'Civil Court'
-    ? stations.filter((station) => station.stationName === 'Civil Court').sort((a, b) => a.exitLabel.localeCompare(b.exitLabel))
-    : selectedStation ? [selectedStation] : [];
-  const selectedExitIndex = Math.max(0, exitOptions.findIndex((station) => station.id === selectedStationId));
-  const exit = exitOptions[selectedExitIndex];
-  const snapshot = EXIT_SNAPSHOTS.find((item) => item.id === exit?.id);
-  const score = snapshot ?? {
-    id: exit?.id ?? 'sample-exit',
-    stationName: exit?.stationName ?? 'Pune Metro',
-    exitLabel: exit?.exitLabel ?? 'Metro exit',
-    line: exit?.line ?? 'Purple Line',
-    neighborhood: exit?.neighborhood ?? 'Pune',
-    walkabilityScore: 58,
-    openHazards: 0,
-    wheelchairScore: 55,
-    elderlyScore: 58,
-    pramScore: 56,
-    lowVisionScore: 61,
-    distanceMeters: 0,
-  };
-  const tone = scoreTone(score.walkabilityScore);
-  const accessibility = [
-    { label: 'Wheelchair', value: score.wheelchairScore },
-    { label: 'Elderly', value: score.elderlyScore },
-    { label: 'Pram', value: score.pramScore },
-    { label: 'Low vision', value: score.lowVisionScore },
-  ];
+const GROUPS = ['Wheelchair', 'Elderly', 'Pram', 'Low vision'];
+
+function Sparkline({ points, color }: { points: number[]; color: string }) {
+  const lo = Math.min(...points) - 4;
+  const hi = Math.max(...points) + 4;
+  const step = 112 / Math.max(1, points.length - 1);
+  const coords = points.map((v, i) => `${4 + i * step},${(48 - ((v - lo) / (hi - lo)) * 44).toFixed(1)}`).join(' ');
+  return (
+    <svg width="120" height="52" viewBox="0 0 120 52" aria-hidden="true">
+      <polyline points={coords} fill="none" stroke={color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+export function ExitsTab({ selectedStationId, stations, reports, onSelectStation, onBack, onAudit, onReport }: ExitsTabProps) {
+  const exit = stations.find((s) => s.id === selectedStationId) ?? stations[0];
+  const siblings = stations.filter((s) => s.stationName === exit.stationName).sort((a, b) => a.exitLabel.localeCompare(b.exitLabel));
+  const lines = new Set(siblings.map((s) => s.line));
+  const snap = snapshotFor(exit.id);
+  const latest = reports.find((r) => r.stationId === exit.id && !r.isDemo);
+  const score = latest?.walkabilityScore ?? snap.walkabilityScore;
+  const t = tone(score);
+  const scoreColor = score >= 70 ? '#146C2E' : score >= 40 ? '#B06000' : '#B3261E';
+  const delta = snap.trend[snap.trend.length - 1] - snap.trend[0];
+  const id = shortExit(exit.exitLabel);
 
   return (
-    <div className="mx-auto max-w-[560px] space-y-4 pb-3">
-      <div className="flex items-center gap-3 px-1 pt-1">
-        <button type="button" onClick={onBack} className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#444746] active:bg-[#eef2f8]" aria-label="Back">
-          <ArrowLeft size={20} aria-hidden="true" />
-        </button>
-        <div>
-          <p className="text-xs font-medium text-[#5f6368]">Station and exit</p>
-          <h1 className="text-xl font-semibold text-[#1f1f1f]">{selectedStation?.stationName ?? 'Pune Metro'}</h1>
+    <main className="flex flex-col gap-3.5 px-5 pb-[calc(var(--sab)+178px)] pt-[calc(var(--sat)+2px)]">
+      <header className="flex items-center gap-2 pt-2">
+        <button type="button" onClick={onBack} aria-label="Back" className="-ml-2 flex h-11 w-11 items-center justify-center rounded-full active:bg-white"><BackIcon /></button>
+        <div className="flex flex-col">
+          <h1 className="text-[22px] font-semibold leading-7 tracking-[-0.3px]">{exit.stationName}</h1>
+          <span className="text-[13px] text-muted">{lines.size > 1 ? 'Interchange station' : exit.line} · {siblings.length} exit{siblings.length === 1 ? '' : 's'}</span>
         </div>
-        <p className="px-1 text-[11px] text-[#747775]">Sample exit details and scores · not verified community measurements.</p>
+      </header>
+
+      <div role="tablist" aria-label="Station exits" className="flex gap-1 rounded-3xl bg-hairline p-1">
+        {siblings.map((s) => {
+          const active = s.id === exit.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onSelectStation(s.id)}
+              className={`h-10 flex-1 truncate rounded-full px-2 text-[14px] font-semibold transition-colors ${active ? 'bg-white text-primary shadow-[0_1px_3px_rgba(31,31,31,.15)]' : 'text-muted'}`}
+            >
+              {s.exitLabel.split(' · ')[0]}
+            </button>
+          );
+        })}
       </div>
 
-      <section className="rounded-[26px] border border-[#e2e7ef] bg-white p-4">
-        {selectedStation?.stationName === 'Civil Court' ? (
-          <div className="flex gap-2">
-            {exitOptions.map((option, index) => {
-              const active = index === selectedExitIndex;
-              const label = option.exitLabel.replace('Exit ', '');
-              return <button key={option.id} type="button" onClick={() => onSelectStation(option.id)} aria-pressed={active} className={`min-h-11 flex-1 rounded-full text-sm font-semibold ${active ? 'bg-[#0b57d0] text-white' : 'bg-[#f1f3f4] text-[#444746] active:bg-[#e8eaed]'}`}>Exit {label}</button>;
-            })}
+      <section className="flex flex-col gap-3 rounded-[28px] bg-white p-[18px]">
+        <div className="flex items-end justify-between">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[12px] font-semibold uppercase tracking-[0.4px] text-muted">{exit.exitLabel.split(' · ')[0]} score</span>
+            <span className="flex items-baseline gap-1.5">
+              <span className="text-[48px] font-bold leading-none" style={{ color: scoreColor }}>{score}</span>
+              <span className="text-[15px] text-muted">/100 · {t.word}</span>
+            </span>
+            <span className="text-[13px] text-muted">{delta >= 0 ? '▲' : '▼'} {Math.abs(delta)} in 8 weeks</span>
           </div>
-        ) : (
-          <p className="rounded-full bg-[#e8f0fe] px-4 py-2 text-center text-sm font-semibold text-[#174ea6]">{selectedStation?.exitLabel ?? 'Select a metro exit'}</p>
-        )}
-        <div className="mt-5 flex items-center justify-between gap-4">
-          <div>
-            <p className="text-xs font-semibold uppercase tracking-wide text-[#5f6368]">Walkability score</p>
-            <p className="mt-2 inline-flex rounded-full px-3 py-1 text-xs font-semibold" style={{ backgroundColor: tone.surface, color: tone.color }}>{tone.label}</p>
-          </div>
-          <ScoreRing score={score.walkabilityScore} size={92} />
+          <Sparkline points={snap.trend} color={scoreColor} />
         </div>
-        <div className="mt-4 rounded-2xl bg-[#f7f9fc] p-3">
-          <div className="flex items-center justify-between text-xs text-[#5f6368]">
-            <span>Score trend · sample reports</span>
-            <span className="font-code">42 → {score.walkabilityScore}</span>
-          </div>
-          <svg viewBox="0 0 240 48" className="mt-2 h-12 w-full" role="img" aria-label="Illustrative score trend">
-            <path d="M4 37 C35 34 44 31 68 33 S107 20 130 25 S170 15 190 18 S218 9 236 11" fill="none" stroke="#0b57d0" strokeWidth="3" strokeLinecap="round" />
-            <circle cx="236" cy="11" r="4" fill="#0b57d0" />
-          </svg>
-        </div>
+        <GeminiNote>{latest?.summary ?? snap.summary}</GeminiNote>
       </section>
 
-      <section className="gemini-tint rounded-[24px] p-4">
-        <div className="flex items-center gap-2 text-sm font-semibold text-[#5b4b8a]"><Sparkles size={17} aria-hidden="true" /> Gemini-style demo summary</div>
-        <p className="mt-2 text-sm leading-5 text-[#3d3a48]">This sample exit has {score.openHazards} open hazard{score.openHazards === 1 ? '' : 's'}. Check curb transitions and keep the pedestrian route clear. This is sample text, not an AI analysis.</p>
+      <section className="flex flex-col gap-3 rounded-3xl bg-white px-[18px] py-4">
+        <h2 className="text-[16px] font-semibold">Who can use this exit</h2>
+        {snap.groupScores.map((value, i) => (
+          <div key={GROUPS[i]} className="flex items-center gap-2.5">
+            <span className="w-[92px] text-[13px] text-muted">{GROUPS[i]}</span>
+            <span className="h-2.5 flex-1 overflow-hidden rounded-full bg-hairline">
+              <span className="block h-full rounded-full" style={{ width: `${value}%`, background: tone(value).ring }} />
+            </span>
+            <span className="w-7 text-right font-code text-[13px]">{value}</span>
+          </div>
+        ))}
       </section>
 
-      <section className="rounded-[24px] border border-[#e2e7ef] bg-white p-4">
-        <h2 className="text-base font-semibold text-[#1f1f1f]">Accessibility scores</h2>
-        <div className="mt-3 space-y-3">
-          {accessibility.map(({ label, value }) => (
-            <div key={label}>
-              <div className="mb-1 flex justify-between text-xs text-[#444746]"><span>{label}</span><span className="font-code font-semibold">{value}</span></div>
-              <div className="h-2 overflow-hidden rounded-full bg-[#e8eaed]"><div className="h-full rounded-full bg-[#4285f4]" style={{ width: `${value}%` }} /></div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <div className="grid grid-cols-3 gap-2">
+      <div className="flex gap-2.5">
         {[
-          { label: 'Total audits', value: '12' },
-          { label: 'Open hazards', value: String(score.openHazards) },
-          { label: 'Fixed hazards', value: '4' },
+          { value: snap.audits, label: 'audits', color: '#1F1F1F' },
+          { value: snap.openHazards, label: 'open hazards', color: '#B3261E' },
+          { value: snap.fixed, label: 'fixed', color: '#146C2E' },
         ].map((stat) => (
-          <div key={stat.label} className="rounded-2xl bg-white p-3 text-center">
-            <p className="font-code text-xl font-semibold text-[#1f1f1f]">{stat.value}</p>
-            <p className="mt-1 text-[10px] leading-tight text-[#5f6368]">{stat.label}</p>
+          <div key={stat.label} className="flex flex-1 flex-col gap-0.5 rounded-[20px] bg-white px-3.5 py-3">
+            <span className="text-[22px] font-bold leading-7" style={{ color: stat.color }}>{stat.value}</span>
+            <span className="text-[12px] text-muted">{stat.label}</span>
           </div>
         ))}
       </div>
 
-      <div className="sticky bottom-[84px] grid grid-cols-2 gap-2 rounded-[24px] border border-[#e2e7ef] bg-white/95 p-3 shadow-[0_-4px_18px_rgba(31,41,55,.08)] backdrop-blur">
-        <button type="button" onClick={() => exit && onAudit(exit.id)} disabled={!exit} className="min-h-12 rounded-full bg-[#0b57d0] px-3 text-sm font-semibold text-white active:bg-[#0842a0] disabled:opacity-50">Audit exit</button>
-        <button type="button" onClick={() => exit && onReport(exit.id)} disabled={!exit} className="min-h-12 rounded-full border border-[#c4c7c5] px-3 text-sm font-semibold text-[#1f1f1f] active:bg-[#f4f6f9] disabled:opacity-50">Report</button>
+      <div className="fixed inset-x-0 bottom-[calc(max(var(--sab),14px)+68px)] z-30 flex gap-2.5 bg-gradient-to-t from-surface from-60% to-transparent px-5 pb-3 pt-6">
+        <button type="button" onClick={() => onAudit(exit.id)} className="h-[52px] flex-1 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">Audit exit {id}</button>
+        <button type="button" onClick={() => onReport(exit.id)} className="h-[52px] rounded-full border border-outline bg-white px-[18px] text-[15px] font-semibold text-primary">Report</button>
       </div>
-    </div>
+    </main>
   );
 }

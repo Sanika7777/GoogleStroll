@@ -1,190 +1,218 @@
-import { ArrowLeft, Copy, ExternalLink, Printer, Sparkles, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import type { AuditReportItem } from '../data/stations';
+import { useEffect, useState } from 'react';
+import { draftComplaintWithGemini, useConfig, type ComplaintDraft } from '../data/api';
+import { AFFECTED_GROUP_LABELS, type AffectedGroup } from '../data/analysis';
+import { PUNE_METRO_EXITS, type AuditReportItem } from '../data/stations';
+import { AutoText, BackIcon, CopyIcon, GeminiSpark, formatClip, formatWhen, severity } from './icons';
 
 interface ComplaintDialogProps {
   report: AuditReportItem;
   onClose: () => void;
 }
 
-type Language = 'English' | 'मराठी' | 'हिंदी';
+type Lang = 'en' | 'mr' | 'hi';
 type Recipient = 'PMC' | 'Maha Metro';
 
-interface LocalizedDraft {
-  subject: string;
-  impact: string;
-  action: string;
-}
+const LANGS: Array<[Lang, string]> = [['en', 'English'], ['mr', 'मराठी'], ['hi', 'हिंदी']];
+const RECIPIENT_FULL: Record<Recipient, string> = {
+  PMC: 'The Commissioner, Pune Municipal Corporation',
+  'Maha Metro': 'The Managing Director, Maha Metro (Pune)',
+};
 
-function makeDraft(report: AuditReportItem, language: Language): LocalizedDraft {
-  const count = report.hazards?.length ?? 0;
-  if (language === 'मराठी') {
+function templateDraft(report: AuditReportItem, lang: Lang): ComplaintDraft {
+  const hazards = report.hazards ?? [];
+  const groups = [...new Set(hazards.flatMap((h) => h.affects))] as AffectedGroup[];
+  const where = `${report.stationName} metro station, ${report.exitLabel.split(' · ')[0]}`;
+  if (lang === 'mr') {
     return {
-      subject: `${report.stationName} ${report.exitLabel} येथील पादचारी मार्गाबाबत विनंती`,
-      impact: `${report.stationName} ${report.exitLabel} येथे ${count} अडथळे नोंदवले आहेत. यामुळे व्हीलचेअर वापरणारे, ज्येष्ठ नागरिक, लहान मुलांसह पालक आणि कमी दृष्टी असलेल्या पादचाऱ्यांना अडचण येऊ शकते.`,
-      action: 'कृपया या स्थानकाच्या बाहेरच्या पादचारी मार्गाची पाहणी करून सुरक्षित व अडथळामुक्त मार्गासाठी योग्य कार्यवाही करावी.',
+      subject: `${report.stationName} मेट्रो स्थानक, ${report.exitLabel.split(' · ')[0]} जवळील धोकादायक पादचारी मार्ग`,
+      impact: `या निर्गमनाजवळ ${hazards.length} अडथळे नोंदवले आहेत. यामुळे व्हीलचेअर वापरकर्ते, वृद्ध आणि प्रॅम असलेल्या पालकांना रहदारीतून रस्त्यावर चालावे लागते.`,
+      action: 'नोंदवलेले अडथळे दूर करून ३० दिवसांत सलग, सुरक्षित आणि अडथळामुक्त पादचारी मार्ग उपलब्ध करून द्यावा.',
     };
   }
-  if (language === 'हिंदी') {
+  if (lang === 'hi') {
     return {
-      subject: `${report.stationName} ${report.exitLabel} पर पैदल मार्ग की समस्या`,
-      impact: `${report.stationName} ${report.exitLabel} पर ${count} बाधाएँ दर्ज की गई हैं। इससे व्हीलचेयर उपयोगकर्ताओं, बुजुर्गों, बच्चों के साथ चलने वाले अभिभावकों और कम दृष्टि वाले पैदल यात्रियों को कठिनाई हो सकती है।`,
-      action: 'कृपया इस स्टेशन के बाहर पैदल मार्ग का निरीक्षण करके सुरक्षित और बाधा-मुक्त रास्ते के लिए उचित कार्रवाई करें।',
+      subject: `${report.stationName} मेट्रो स्टेशन, ${report.exitLabel.split(' · ')[0]} के पास खतरनाक पैदल मार्ग`,
+      impact: `इस निकास के पास ${hazards.length} बाधाएँ दर्ज की गई हैं। इससे व्हीलचेयर उपयोगकर्ताओं, बुज़ुर्गों और प्रैम वाले माता-पिता को चलते ट्रैफ़िक के बीच सड़क पर चलना पड़ता है।`,
+      action: 'दर्ज बाधाओं को ठीक करें और 30 दिनों में निरंतर, सुरक्षित और बाधा-मुक्त पैदल मार्ग बहाल करें।',
     };
   }
+  const named = hazards.slice(0, 2).map((h) => h.type.toLowerCase()).join(' and ');
+  const who = groups.length ? groups.map((g) => AFFECTED_GROUP_LABELS[g].toLowerCase()).join(', ') : 'pedestrians';
   return {
-    subject: `Request to address walkability concerns at ${report.stationName}`,
-    impact: report.summary || `${count} accessibility concern${count === 1 ? '' : 's'} were noted at ${report.stationName}, ${report.exitLabel}. These may affect wheelchair users, older adults, parents with prams, and pedestrians with low vision.`,
-    action: 'Please inspect the reported station exit and take appropriate steps to restore a continuous, safe and accessible pedestrian route.',
+    subject: `Hazardous pedestrian infrastructure near ${where}`,
+    impact: hazards.length ? `The ${named} force ${who} onto the road beside moving traffic.` : report.summary ?? 'The footpath near this exit is difficult to use safely.',
+    action: 'Repair the reported hazards and restore a continuous, step-free footpath within 30 days.',
   };
 }
 
-function labelFor(language: Language, english: string, marathi: string, hindi: string) {
-  if (language === 'मराठी') return marathi;
-  if (language === 'हिंदी') return hindi;
-  return english;
-}
-
 export function ComplaintDialog({ report, onClose }: ComplaintDialogProps) {
-  const [language, setLanguage] = useState<Language>('English');
-  const [recipient, setRecipient] = useState<Recipient>('PMC');
-  const [draft, setDraft] = useState<LocalizedDraft>(() => makeDraft(report, 'English'));
-  const [copied, setCopied] = useState(false);
-  const [message, setMessage] = useState('');
-  const [complainantName, setComplainantName] = useState('');
+  const config = useConfig();
+  const [lang, setLang] = useState<Lang>('en');
+  const [recipient, setRecipient] = useState<Recipient>(report.recipient ?? 'PMC');
+  const [drafts, setDrafts] = useState<Partial<Record<Lang, ComplaintDraft>>>({});
+  const [loading, setLoading] = useState(false);
+  const [byGemini, setByGemini] = useState<Partial<Record<Lang, boolean>>>({});
+  const [toast, setToast] = useState('');
+  const draft = drafts[lang] ?? templateDraft(report, lang);
 
-  const generated = useMemo(() => makeDraft(report, language), [report, language]);
-  useEffect(() => setDraft(generated), [generated]);
+  useEffect(() => {
+    if (!config?.ai || drafts[lang] || (report.hazards?.length ?? 0) === 0) return;
+    let cancelled = false;
+    setLoading(true);
+    draftComplaintWithGemini(report, lang, RECIPIENT_FULL[recipient])
+      .then((result) => {
+        if (cancelled) return;
+        setDrafts((d) => ({ ...d, [lang]: result }));
+        setByGemini((g) => ({ ...g, [lang]: true }));
+      })
+      .catch(() => !cancelled && setToast('Gemini is busy — showing an editable template.'))
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
+    // Re-draft only when the language changes; recipient is a header line, not content.
+  }, [config?.ai, lang]);
 
-  const to = recipient === 'PMC' ? 'Pune Municipal Corporation' : 'Maha Metro';
-  const time = report.recordedAt ? new Date(report.recordedAt).toLocaleString() : report.createdAt;
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(''), 2600);
+    return () => window.clearTimeout(id);
+  }, [toast]);
 
-  function complaintText() {
-    const hazards = (report.hazards ?? []).map((hazard) => `- ${hazard.type} · Severity ${hazard.severity}/5 · Video ${hazard.timestamp_sec}s\n  ${hazard.description}`);
+  const edit = (patch: Partial<ComplaintDraft>) => setDrafts((d) => ({ ...d, [lang]: { ...draft, ...patch } }));
+  const station = PUNE_METRO_EXITS.find((s) => s.id === report.stationId);
+  const lat = report.lat ?? station?.lat;
+  const lng = report.lng ?? station?.lng;
+  const recorded = new Date(report.recordedAt ?? report.createdAt);
+  const recordedText = Number.isNaN(recorded.getTime()) ? report.createdAt : formatWhen(recorded, true);
+  const geminiLabel = byGemini[lang] ? 'WRITTEN BY GEMINI · TAP TO EDIT' : 'TAP TO EDIT';
+
+  function plainText() {
+    const rows = (report.hazards ?? []).map((h, i) => `${i + 1}. ${h.type} — severity ${h.severity}/5, clip ${formatClip(h.timestamp_sec)}\n   ${h.description}`);
     return [
-      `To: ${to}`,
-      `Subject: ${draft.subject}`,
+      `To: ${RECIPIENT_FULL[recipient]}`,
       '',
-      `Location: ${report.stationName}, ${report.exitLabel} (${report.line})`,
-      `Recorded: ${time}`,
-      `Evidence: ${report.videoFileName || 'Local audit video'}${report.clipDurationSeconds ? ` · ${Math.round(report.clipDurationSeconds)} sec` : ''}`,
+      `Location: ${report.stationName}, ${report.exitLabel}${lat && lng ? ` (${lat.toFixed(4)}, ${lng.toFixed(4)})` : ''}`,
+      `Recorded: ${recordedText}`,
       '',
-      'Observed hazards:',
-      ...(hazards.length ? hazards : ['- No hazards were recorded.']),
+      'Hazards:',
+      ...(rows.length ? rows : ['None recorded.']),
       '',
       `Impact: ${draft.impact}`,
+      '',
       `Requested action: ${draft.action}`,
       '',
-      `Name: ${complainantName || '[Your name]'}`,
+      'Submitted via Paulwaat (community walkability audit).',
     ].join('\n');
   }
 
-  async function copyDraft() {
+  async function copy() {
     try {
-      await navigator.clipboard.writeText(complaintText());
-      setCopied(true);
-      setMessage('Complaint copied to clipboard.');
-      window.setTimeout(() => setCopied(false), 2000);
+      await navigator.clipboard.writeText(`${draft.subject}\n\n${plainText()}`);
+      setToast('Copied to clipboard');
     } catch {
-      setCopied(false);
-      setMessage('Clipboard access is unavailable. You can select and copy the preview text.');
+      setToast('Copy is blocked in this browser');
     }
   }
 
-  function openGmailDraft() {
-    const url = new URL('https://mail.google.com/mail/');
-    url.searchParams.set('view', 'cm');
-    url.searchParams.set('fs', '1');
-    url.searchParams.set('to', '');
-    url.searchParams.set('su', draft.subject);
-    url.searchParams.set('body', complaintText());
-    window.open(url.toString(), '_blank', 'noopener,noreferrer');
-    setMessage('Gmail compose was requested in a new tab. If blocked, copy the draft instead. The complaint has not been sent.');
+  function sendViaGmail() {
+    const touch = window.matchMedia('(pointer: coarse)').matches;
+    // Phones: mailto opens the Gmail app (or default mail app). Desktop: Gmail web compose.
+    const url = touch
+      ? `mailto:?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`
+      : `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`;
+    window.open(url, touch ? '_self' : '_blank', 'noopener');
   }
 
   return (
-    <div className="fixed inset-0 z-[60] overflow-y-auto bg-[#f0f4f9] px-4 pb-[max(env(safe-area-inset-bottom),12px)] pt-[max(env(safe-area-inset-top),12px)] text-[#1f1f1f]" role="dialog" aria-modal="true" aria-labelledby="complaint-title">
-      <div className="mx-auto max-w-[620px]">
-        <header className="no-print flex items-center justify-between">
-          <button type="button" onClick={onClose} className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#444746]" aria-label="Close complaint editor"><ArrowLeft size={20} aria-hidden="true" /></button>
-          <span className="rounded-full bg-[#f3f0ff] px-3 py-1.5 text-[10px] font-semibold text-[#5b4b8a]">EDITABLE DEMO DRAFT</span>
-          <button type="button" onClick={onClose} className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#444746]" aria-label="Close"><X size={19} aria-hidden="true" /></button>
+    <div role="dialog" aria-modal="true" aria-labelledby="complaint-title" className="fixed inset-0 z-[60] overflow-y-auto bg-surface">
+      <div className="flex flex-col gap-3 px-5 pb-[calc(var(--sab)+110px)] pt-[calc(var(--sat)+2px)]">
+        <header className="no-print flex items-center justify-between pt-2">
+          <button type="button" onClick={onClose} aria-label="Back" className="-ml-2 flex h-11 w-11 items-center justify-center rounded-full active:bg-white"><BackIcon /></button>
+          <h1 id="complaint-title" className="text-[16px] font-semibold">Complaint draft</h1>
+          <button type="button" onClick={() => void copy()} aria-label="Copy complaint" className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full text-muted active:bg-white"><CopyIcon /></button>
         </header>
 
-        <section className="no-print mt-3 rounded-[24px] border border-[#e2e7ef] bg-white p-4">
-          <p className="flex items-center gap-2 text-xs font-semibold text-[#5b4b8a]"><Sparkles size={14} aria-hidden="true" /> Complaint draft based on your audit</p>
-          <h1 id="complaint-title" className="mt-1 text-[23px] font-semibold tracking-tight">Review your complaint</h1>
-          <div className="mt-4">
-            <p className="mb-2 text-xs font-semibold text-[#5f6368]">Language</p>
-            <div className="grid grid-cols-3 gap-1 rounded-full bg-[#f1f3f4] p-1">
-              {(['English', 'मराठी', 'हिंदी'] as const).map((value) => (
-                <button key={value} type="button" onClick={() => setLanguage(value)} aria-pressed={language === value} className={`min-h-10 rounded-full text-xs font-semibold ${language === value ? 'bg-white text-[#174ea6] shadow-sm' : 'text-[#5f6368]'}`}>{value}</button>
-              ))}
-            </div>
+        <div className="no-print flex items-center justify-between gap-2">
+          <div className="flex gap-1 rounded-[22px] bg-hairline p-1">
+            {LANGS.map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                lang={id}
+                onClick={() => setLang(id)}
+                aria-pressed={lang === id}
+                className={`h-9 rounded-full px-3 text-[13px] font-semibold ${lang === id ? 'bg-white text-primary shadow-[0_1px_3px_rgba(31,31,31,.15)]' : 'text-muted'}`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-          <label className="mt-3 block text-xs font-semibold text-[#5f6368]">Recipient
-            <select value={recipient} onChange={(event) => setRecipient(event.target.value as Recipient)} className="mt-1.5 min-h-11 w-full rounded-xl border border-[#dadce0] bg-white px-3 text-sm text-[#1f1f1f]">
-              <option value="PMC">PMC · Pune Municipal Corporation</option>
+          <label className="relative flex h-9 items-center rounded-full border border-outline bg-white pl-3 pr-2 text-[13px] font-semibold">
+            To: {recipient} ▾
+            <select aria-label="Recipient" value={recipient} onChange={(e) => setRecipient(e.target.value as Recipient)} className="absolute inset-0 opacity-0">
+              <option value="PMC">PMC</option>
               <option value="Maha Metro">Maha Metro</option>
             </select>
           </label>
-        </section>
-
-        <article id="complaint-print-root" className="mt-3 rounded-[24px] border border-[#e2e7ef] bg-white p-4 sm:p-5">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-[10px] font-semibold uppercase tracking-wide text-[#5f6368]">{labelFor(language, 'Draft for', 'प्रति', 'प्रति')}</p>
-              <p className="mt-1 text-sm font-semibold">{to}</p>
-              <p className="mt-1 text-xs text-[#5f6368]">{report.stationName} · {report.exitLabel} · {report.line}</p>
-            </div>
-            <span className="rounded-full bg-[#fff4ce] px-2.5 py-1 text-[10px] font-semibold text-[#795900]">{labelFor(language, 'Preview', 'पूर्वावलोकन', 'पूर्वावलोकन')}</span>
-          </div>
-
-          <label className="mt-4 block text-xs font-semibold text-[#5f6368]">{labelFor(language, 'To', 'प्रति', 'प्रति')}
-            <input readOnly value={to} className="mt-1.5 min-h-10 w-full rounded-xl bg-[#f7f9fc] px-3 text-sm font-normal text-[#444746]" />
-          </label>
-          <label className="mt-3 block text-xs font-semibold text-[#5f6368]">{labelFor(language, 'Subject', 'विषय', 'विषय')}
-            <input aria-label="Complaint subject" maxLength={300} value={draft.subject} onChange={(event) => setDraft({ ...draft, subject: event.target.value })} className="mt-1.5 min-h-11 w-full rounded-xl border border-[#dadce0] px-3 text-sm font-normal text-[#1f1f1f] outline-none focus:border-[#0b57d0]" />
-          </label>
-
-          <div className="mt-4 grid grid-cols-2 gap-2 rounded-2xl bg-[#f7f9fc] p-3 text-xs">
-            <div><p className="text-[10px] font-semibold text-[#5f6368]">LOCATION</p><p className="mt-1 font-medium">{report.stationName} {report.exitLabel}</p></div>
-            <div><p className="text-[10px] font-semibold text-[#5f6368]">RECORDED</p><p className="mt-1 font-code">{time}</p></div>
-            <div className="col-span-2"><p className="text-[10px] font-semibold text-[#5f6368]">EVIDENCE</p><p className="mt-1 break-all">{report.videoFileName || 'Local audit video'} {report.clipDurationSeconds ? `· ${Math.round(report.clipDurationSeconds)} sec` : ''}</p><p className="mt-1 text-[10px] text-[#747775]">Video remains on this device and is not attached automatically.</p></div>
-          </div>
-
-          <section className="mt-4">
-            <h2 className="text-sm font-semibold">{labelFor(language, 'Observed hazards', 'नोंदवलेले अडथळे', 'दर्ज बाधाएँ')}</h2>
-            {report.hazards?.length ? (
-              <div className="mt-2 overflow-x-auto rounded-xl border border-[#e2e7ef]">
-                <table className="w-full min-w-[420px] border-collapse text-left text-xs">
-                  <thead className="bg-[#f7f9fc] text-[#5f6368]"><tr><th className="p-2.5">Hazard</th><th className="p-2.5">Severity</th><th className="p-2.5">Clip</th><th className="p-2.5">Description</th></tr></thead>
-                  <tbody>{report.hazards.map((hazard, index) => <tr key={`${report.id}-${index}`} className="border-t border-[#edf0f4]"><td className="p-2.5 font-medium">{hazard.type}</td><td className="p-2.5">{hazard.severity}/5</td><td className="p-2.5 font-code">{hazard.timestamp_sec}s</td><td className="p-2.5">{hazard.description}</td></tr>)}</tbody>
-                </table>
-              </div>
-            ) : <p className="mt-2 rounded-xl bg-[#f7f9fc] p-3 text-xs text-[#5f6368]">No hazards were recorded in this audit.</p>}
-          </section>
-
-          <label className="mt-4 block text-xs font-semibold text-[#5f6368]">{labelFor(language, 'Impact statement', 'परिणाम', 'प्रभाव')}
-            <textarea aria-label="Impact statement" rows={4} maxLength={2000} value={draft.impact} onChange={(event) => setDraft({ ...draft, impact: event.target.value })} className="mt-1.5 w-full resize-y rounded-xl border border-[#dadce0] p-3 text-sm font-normal leading-5 text-[#1f1f1f] outline-none focus:border-[#0b57d0]" />
-          </label>
-          <label className="mt-3 block text-xs font-semibold text-[#5f6368]">{labelFor(language, 'Requested action', 'अपेक्षित कार्यवाही', 'अनुरोधित कार्रवाई')}
-            <textarea aria-label="Requested action" rows={3} maxLength={2000} value={draft.action} onChange={(event) => setDraft({ ...draft, action: event.target.value })} className="mt-1.5 w-full resize-y rounded-xl border border-[#dadce0] p-3 text-sm font-normal leading-5 text-[#1f1f1f] outline-none focus:border-[#0b57d0]" />
-          </label>
-          <label className="no-print mt-3 block text-xs font-semibold text-[#5f6368]">Your name (optional)
-            <input value={complainantName} onChange={(event) => setComplainantName(event.target.value)} maxLength={150} className="mt-1.5 min-h-11 w-full rounded-xl border border-[#dadce0] px-3 text-sm font-normal" />
-          </label>
-          <p className="mt-4 text-[10px] leading-4 text-[#747775]">Demo-generated editable text. This complaint has not been reviewed, emailed, or submitted to any authority.</p>
-        </article>
-
-        <div className="no-print mt-3 rounded-[24px] border border-[#e2e7ef] bg-white p-3">
-          {message && <p role="status" className="mb-2 rounded-xl bg-[#e8f0fe] px-3 py-2 text-xs text-[#174ea6]">{message}</p>}
-          <div className="grid grid-cols-3 gap-2">
-            <button type="button" onClick={() => void copyDraft()} className="flex min-h-12 items-center justify-center gap-1 rounded-full border border-[#c4c7c5] px-2 text-[10px] font-semibold text-[#1f1f1f]"><Copy size={14} aria-hidden="true" /> {copied ? 'Copied' : 'Copy'}</button>
-            <button type="button" onClick={() => window.print()} className="flex min-h-12 items-center justify-center gap-1 rounded-full border border-[#c4c7c5] px-2 text-[10px] font-semibold text-[#1f1f1f]"><Printer size={14} aria-hidden="true" /> Export PDF</button>
-            <button type="button" onClick={openGmailDraft} className="flex min-h-12 items-center justify-center gap-1 rounded-full bg-[#0b57d0] px-2 text-[10px] font-semibold text-white"><ExternalLink size={14} aria-hidden="true" /> Gmail draft</button>
-          </div>
         </div>
+
+        <article id="complaint-print-root" lang={lang} className="flex flex-col gap-2.5 rounded-[20px] bg-white p-[18px] shadow-[0_1px_3px_rgba(31,31,31,.1)]">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">TO</span>
+            <span className="text-[13px]">{RECIPIENT_FULL[recipient]}</span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">SUBJECT</span>
+            {loading && !drafts[lang] ? <span className="shimmer h-9 rounded-lg" /> : (
+              <AutoText label="Subject" value={draft.subject} onChange={(subject) => edit({ subject })} className="text-[14px] font-semibold leading-[1.35]" />
+            )}
+          </div>
+          <div className="flex gap-4">
+            <div className="flex flex-1 flex-col gap-0.5">
+              <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">LOCATION</span>
+              <span className="font-code text-[12px]">{lat && lng ? `${lat.toFixed(4)}, ${lng.toFixed(4)}` : '—'}</span>
+            </div>
+            <div className="flex flex-1 flex-col gap-0.5">
+              <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">RECORDED</span>
+              <span className="text-[12px]">{recordedText}</span>
+            </div>
+          </div>
+
+          {(report.hazards?.length ?? 0) > 0 && (
+            <div className="overflow-hidden rounded-xl border border-hairline">
+              <div className="grid grid-cols-[24px_1fr_44px_40px] gap-1.5 bg-surface px-2.5 py-1.5 text-[11px] font-semibold text-muted"><span>No.</span><span>Hazard</span><span>Sev.</span><span>Clip</span></div>
+              {report.hazards!.map((h, i) => (
+                <div key={`${h.type}-${i}`} className={`grid grid-cols-[24px_1fr_44px_40px] gap-1.5 px-2.5 py-1.5 text-[12px] ${i ? 'border-t border-hairline' : ''}`}>
+                  <span>{i + 1}</span>
+                  <span>{h.type}</span>
+                  <span className="font-semibold" style={{ color: severity(h.severity).text }}>{h.severity}/5</span>
+                  <span className="font-code">{formatClip(h.timestamp_sec)}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {(['impact', 'action'] as const).map((key) => (
+            <div key={key} className="flex flex-col gap-1 rounded-xl bg-ai-tint px-3 py-2.5 shadow-[inset_0_0_0_1px_#D9D6FF]">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.4px] text-[#4B44B8]">
+                <GeminiSpark size={12} />
+                {key === 'impact' ? `IMPACT · ${geminiLabel}` : 'REQUESTED ACTION'}
+              </span>
+              {loading && !drafts[lang] ? <span className="shimmer h-10 rounded-lg" /> : (
+                <AutoText label={key === 'impact' ? 'Impact' : 'Requested action'} value={draft[key]} onChange={(v) => edit({ [key]: v })} className="text-[13px] leading-[1.45]" />
+              )}
+            </div>
+          ))}
+        </article>
+        <p className="no-print px-1 text-[11px] leading-4 text-muted">Nothing is sent until you press Send. Attach your clip from the gallery if the authority asks for evidence.</p>
+      </div>
+
+      {toast && <p role="status" className="no-print fixed inset-x-0 bottom-[calc(max(var(--sab),14px)+84px)] z-10 mx-auto w-max max-w-[90%] rounded-full bg-ink px-4 py-2.5 text-[13px] text-white">{toast}</p>}
+
+      <div className="no-print fixed inset-x-0 bottom-0 flex gap-2.5 border-t border-hairline bg-white px-5 pt-3.5 bottom-bar">
+        <button type="button" onClick={() => window.print()} className="h-[52px] rounded-full border border-outline px-[18px] text-[15px] font-semibold text-primary">Export PDF</button>
+        <button type="button" onClick={sendViaGmail} className="h-[52px] flex-1 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">Send via Gmail</button>
       </div>
     </div>
   );

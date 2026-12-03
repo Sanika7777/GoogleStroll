@@ -1,120 +1,120 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Google Sans Flex", "DM Sans", system-ui, sans-serif;
   --font-sans: "Google Sans Flex", "Noto Sans Devanagari", system-ui, sans-serif;
-  --color-teal-50: #eff6ff;
-  --color-teal-100: #dbeafe;
-  --color-teal-200: #bfdbfe;
-  --color-teal-300: #93c5fd;
-  --color-teal-400: #60a5fa;
-  --color-teal-500: #3b82f6;
-  --color-teal-600: #2563eb;
-  --color-teal-700: #0b57d0;
-  --color-teal-800: #0842a0;
-  --color-teal-900: #173c70;
+  --font-code: "Google Sans Code", ui-monospace, SFMono-Regular, monospace;
+  --color-primary: #0b57d0;
+  --color-ink: #1f1f1f;
+  --color-muted: #444746;
+  --color-outline: #c4c7c5;
+  --color-surface: #f0f4f9;
+  --color-hairline: #e9eef6;
+  --color-tonal: #d3e3fd;
+  --color-selected: #c2e7ff;
+  --color-ai-tint: #f3f0ff;
+}
+
+/* Safe areas: real phones use env(); inside the desktop device frame there is no
+   env() inset, so main.tsx sets .in-device and we fake the iPhone notch / home bar. */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+}
+:root.in-device {
+  --sat: 54px;
+  --sab: 34px;
 }
 
 @layer base {
-  *, *::before, *::after {
-    box-sizing: border-box;
-  }
-
   html {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
-    background: #f0f4f9;
-    scroll-behavior: smooth;
-  }
-
-  body {
+    -webkit-font-smoothing: antialiased;
     background: #f0f4f9;
     color: #1f1f1f;
-    min-width: 0;
-    min-height: 100vh;
-    margin: 0;
+    overscroll-behavior: none;
   }
-
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: #f0f4f9;
+  }
   button, input, select, textarea {
     font: inherit;
+    color: inherit;
   }
-
   button {
     touch-action: manipulation;
+    cursor: pointer;
   }
-
+  button:disabled {
+    cursor: default;
+  }
   button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
     outline: 2px solid #0b57d0;
     outline-offset: 2px;
   }
-
-  h1, h2, h3, .font-display {
-    font-family: var(--font-display);
+  [lang="mr"], [lang="hi"] {
+    font-family: "Noto Sans Devanagari", var(--font-sans);
   }
 }
 
 .font-code {
-  font-family: "Google Sans Code", ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-family: var(--font-code);
   font-variant-numeric: tabular-nums;
 }
 
-.gemini-tint {
-  background: #f3f0ff;
+.pt-safe { padding-top: calc(var(--sat) + 2px); }
+.pb-safe { padding-bottom: var(--sab); }
+.bottom-bar { padding-bottom: max(var(--sab), 14px); }
+
+/* Gemini — gradient only for AI moments (design system rule) */
+.gemini-action {
+  background: linear-gradient(90deg, #3186ff, #7b7ff6 60%, #b567d9);
+  color: #fff;
+}
+.gemini-ring {
+  background: conic-gradient(#3186ff, #969dff, #fc413d, #fbbc04, #34a853, #3186ff);
+}
+.gemini-glow {
+  background: radial-gradient(closest-side, rgba(150, 157, 255, .35), rgba(49, 134, 255, .12) 60%, rgba(255, 255, 255, 0));
+  animation: pw-pulse 2.4s ease-in-out infinite;
+}
+.google-ring {
+  background: conic-gradient(#4285f4 0 25%, #ea4335 0 50%, #fbbc04 0 75%, #34a853 0);
+}
+.shimmer {
+  background: linear-gradient(90deg, #ebe7ff 0%, #f7f5ff 50%, #ebe7ff 100%);
+  background-size: 200% 100%;
+  animation: pw-shimmer 1.2s linear infinite;
 }
 
-.gemini-gradient {
-  background: linear-gradient(135deg, #4285f4 4%, #9b72cb 48%, #d96570 100%);
-}
+@keyframes pw-spin { to { transform: rotate(360deg); } }
+@keyframes pw-pulse { 50% { opacity: .55; transform: scale(1.06); } }
+@keyframes pw-shimmer { to { background-position: -200% 0; } }
+@keyframes pw-sheet { from { transform: translateY(24px); opacity: 0; } }
+.animate-spin-slow { animation: pw-spin 3s linear infinite; }
+.animate-spin-fast { animation: pw-spin .9s linear infinite; }
+.animate-sheet { animation: pw-sheet .28s cubic-bezier(.2, 0, 0, 1); }
 
-.capture-orbit {
-  background: conic-gradient(from -45deg, #4285f4 0 25%, #34a853 25% 50%, #fbbc04 50% 75%, #ea4335 75% 100%);
-}
+.scrollbar-hidden { scrollbar-width: none; }
+.scrollbar-hidden::-webkit-scrollbar { display: none; }
 
-.scrollbar-hidden {
-  scrollbar-width: none;
-}
-
-.scrollbar-hidden::-webkit-scrollbar {
-  display: none;
-}
-
-.pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
+/* Google Maps: hide default chrome we replace with our own controls */
+.gm-style .gm-style-cc, .gm-style a[href^="https://maps.google.com/maps"] { opacity: .7; }
 
 @media print {
-  body * {
-    visibility: hidden !important;
-  }
-
-  #complaint-print-root,
-  #complaint-print-root * {
-    visibility: visible !important;
-  }
-
-  #complaint-print-root {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    max-width: none;
-    margin: 0;
-    padding: 0;
-    box-shadow: none;
-  }
-
-  .no-print {
-    display: none !important;
-  }
-
-  body {
-    background: #fff;
-  }
+  body * { visibility: hidden !important; }
+  #complaint-print-root, #complaint-print-root * { visibility: visible !important; }
+  #complaint-print-root { position: absolute; inset: 0; margin: 0; box-shadow: none; }
+  .no-print { display: none !important; }
+  body { background: #fff; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
-    animation-duration: 0.01ms !important;
+    animation-duration: .01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: .01ms !important;
   }
 }

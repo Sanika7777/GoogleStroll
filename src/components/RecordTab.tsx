@@ -1,33 +1,16 @@
-import {
-  AlertTriangle,
-  Camera,
-  Check,
-  ChevronDown,
-  FlipHorizontal,
-  MapPin,
-  Mic,
-  RotateCcw,
-  Sparkles,
-  Upload,
-  X,
-  Zap,
-} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { analyseWithGemini, useConfig } from '../data/api';
 import {
-  AFFECTED_GROUPS,
-  AFFECTED_GROUP_LABELS,
   ALLOWED_VIDEO_TYPES,
   MAX_VIDEO_DURATION_SECONDS,
   MAX_VIDEO_SIZE_BYTES,
-  type AffectedGroup,
   type AnalysisResult,
-  type HazardFinding,
   validateAnalysisResult,
 } from '../data/analysis';
 import { createMockAnalysis } from '../data/demo';
-import { scoreTone } from '../data/mobile';
 import type { AuditReportItem, MetroStationExit } from '../data/stations';
-import { ScoreRing } from './ScoreRing';
+import { ANALYSIS_STAGES, AnalysingScreen, ResultScreen } from './AuditScreens';
+import { CloseIcon, FlashIcon, FlipIcon, GeminiSpark, UploadIcon } from './icons';
 
 interface RecordTabProps {
   stations: MetroStationExit[];
@@ -42,32 +25,20 @@ interface RecordTabProps {
 
 interface SelectedVideo {
   file: File;
+  mimeType: string;
   durationSeconds: number;
-}
-
-interface CapturedLocation {
-  lat: number;
-  lng: number;
-  accuracy: number;
 }
 
 type Screen = 'camera' | 'analysis' | 'result';
 
-const MIME_BY_EXTENSION: Record<string, string> = {
-  mp4: 'video/mp4',
-  mov: 'video/quicktime',
-  webm: 'video/webm',
-};
-
-const ANALYSIS_STAGES = [
-  'Checking this is a footpath video',
-  'Spotting hazards frame by frame',
-  'Rating severity and who is affected',
-  'Scoring walkability 0–100',
-];
+const MIME_BY_EXTENSION: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+// 2.5 Mbps keeps a 30 s clip near 9 MB — quick to upload on mobile data.
+const RECORDING_BITRATE = 2_500_000;
+const MAX_MB = Math.round(MAX_VIDEO_SIZE_BYTES / 1048576);
 
 function getMimeType(file: File): string | undefined {
-  if (ALLOWED_VIDEO_TYPES.includes(file.type as (typeof ALLOWED_VIDEO_TYPES)[number])) return file.type;
+  const base = file.type.split(';')[0];
+  if (ALLOWED_VIDEO_TYPES.includes(base as (typeof ALLOWED_VIDEO_TYPES)[number])) return base;
   const extension = file.name.split('.').pop()?.toLowerCase();
   return extension ? MIME_BY_EXTENSION[extension] : undefined;
 }
@@ -89,372 +60,291 @@ function getVideoDuration(file: File): Promise<number> {
   });
 }
 
-function formatTime(seconds: number): string {
-  const safe = Math.max(0, Math.floor(seconds));
-  return `${String(Math.floor(safe / 60)).padStart(2, '0')}:${String(safe % 60).padStart(2, '0')}`;
-}
+const mmss = (s: number) => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 
-export function RecordTab({
-  stations,
-  selectedStationId,
-  preferences,
-  onSelectStation,
-  onSaveReport,
-  onPostToMap,
-  onGenerateComplaint,
-  onClose,
-}: RecordTabProps) {
+export function RecordTab({ stations, selectedStationId, preferences, onSelectStation, onSaveReport, onPostToMap, onGenerateComplaint, onClose }: RecordTabProps) {
+  const config = useConfig();
   const [screen, setScreen] = useState<Screen>('camera');
   const [video, setVideo] = useState<SelectedVideo | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
-  const [analysisStage, setAnalysisStage] = useState(0);
-  const [consent, setConsent] = useState(false);
+  const [stage, setStage] = useState(0);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [isRequestingCamera, setIsRequestingCamera] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
-  const [isPreparing, setIsPreparing] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
-  const [flashEnabled, setFlashEnabled] = useState(false);
+  const [flashOn, setFlashOn] = useState(false);
   const [showExitPicker, setShowExitPicker] = useState(false);
-  const [location, setLocation] = useState<CapturedLocation | null>(null);
-  const [locationMessage, setLocationMessage] = useState('');
-  const [voiceNoteRecorded, setVoiceNoteRecorded] = useState(false);
-  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
-  const [voicePreviewUrl, setVoicePreviewUrl] = useState<string | null>(null);
+  const [location, setLocation] = useState<{ lat: number; lng: number; accuracy: number } | null>(null);
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'saved'>('idle');
+  const [voiceUrl, setVoiceUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notes, setNotes] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+  const [runId, setRunId] = useState(0);
+  const recordedAt = useRef(new Date());
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const cameraVideoRef = useRef<HTMLVideoElement>(null);
+  const viewfinderRef = useRef<HTMLVideoElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const cameraRequestIdRef = useRef(0);
+  const chunksRef = useRef<Blob[]>([]);
+  const startedAtRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
-  const voiceStreamRef = useRef<MediaStream | null>(null);
-  const voiceChunksRef = useRef<Blob[]>([]);
-  const recordingChunksRef = useRef<Blob[]>([]);
-  const recordingStartedAtRef = useRef(0);
-  const recordingTimerRef = useRef<number | null>(null);
-  const voiceTimerRef = useRef<number | null>(null);
-  const selectedStation = stations.find((station) => station.id === selectedStationId) ?? stations[0];
-  const scoreToneValue = analysis ? scoreTone(analysis.walkability_score) : null;
+  const station = stations.find((s) => s.id === selectedStationId) ?? stations[0];
+  const title = `${station.stationName} · ${station.exitLabel.split(' · ')[0]}`;
+  const demo = config !== null && !config.ai;
 
-  useEffect(() => {
-    if (stream && cameraVideoRef.current) {
-      cameraVideoRef.current.srcObject = stream;
-      void cameraVideoRef.current.play().catch(() => undefined);
-    }
-  }, [stream, screen, video]);
-
-  useEffect(() => {
-    if (!video) {
-      setPreviewUrl(null);
+  /* camera lifecycle */
+  async function startCamera(mode = facingMode) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setError('Camera is unavailable in this browser. Upload a clip instead.');
       return;
     }
+    try {
+      const next = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: mode }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = next;
+      setStream(next);
+      setFlashOn(false);
+    } catch (cameraError) {
+      const denied = cameraError instanceof DOMException && cameraError.name === 'NotAllowedError';
+      setError(denied ? 'Camera permission is off. Allow it in browser settings, or upload a clip.' : 'Could not start the camera. Upload a clip instead.');
+    }
+  }
+
+  function releaseCamera() {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setStream(null);
+  }
+
+  useEffect(() => {
+    void startCamera();
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (p) => setLocation({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy }),
+        () => undefined,
+        { enableHighAccuracy: true, timeout: 10_000, maximumAge: 30_000 },
+      );
+    }
+    return () => {
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      recorderRef.current?.state === 'recording' && recorderRef.current.stop();
+      voiceRecorderRef.current?.state === 'recording' && voiceRecorderRef.current.stop();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (viewfinderRef.current && stream) {
+      viewfinderRef.current.srcObject = stream;
+      void viewfinderRef.current.play().catch(() => undefined);
+    }
+  }, [stream, video, screen]);
+
+  useEffect(() => {
+    if (!video) return setPreviewUrl(null);
     const url = URL.createObjectURL(video.file);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [video]);
 
   useEffect(() => () => {
-    if (voicePreviewUrl) URL.revokeObjectURL(voicePreviewUrl);
-  }, [voicePreviewUrl]);
+    if (voiceUrl) URL.revokeObjectURL(voiceUrl);
+  }, [voiceUrl]);
 
   useEffect(() => {
-    if (screen !== 'analysis') return;
-    setAnalysisStage(0);
-    let stage = 0;
-    const timer = window.setInterval(() => {
-      stage += 1;
-      setAnalysisStage(stage);
-      if (stage >= ANALYSIS_STAGES.length) {
-        window.clearInterval(timer);
-        const generated = createMockAnalysis(video?.durationSeconds ?? MAX_VIDEO_DURATION_SECONDS);
-        setAnalysis(generated);
-        window.setTimeout(() => setScreen('result'), 350);
+    if (!error) return;
+    const id = window.setTimeout(() => setError(null), 4500);
+    return () => window.clearTimeout(id);
+  }, [error]);
+
+  /* analysis: real Gemini when the server is configured, sample findings otherwise */
+  useEffect(() => {
+    if (screen !== 'analysis' || !video || !config) return;
+    const controller = new AbortController();
+    setStage(0);
+    setAnalysisError(null);
+    let current = 0;
+    let result: AnalysisResult | null = null;
+    // Stages advance on a timer for feedback; the last one waits for Gemini.
+    const ticker = window.setInterval(() => {
+      if (current < ANALYSIS_STAGES.length - 1 || result) {
+        current += 1;
+        setStage(current);
       }
-    }, 750);
-    return () => window.clearInterval(timer);
-  }, [screen, video]);
+      if (current >= ANALYSIS_STAGES.length) window.clearInterval(ticker);
+    }, config.ai ? 1600 : 900);
 
-  useEffect(() => () => {
-    cameraRequestIdRef.current += 1;
-    if (recordingTimerRef.current !== null) window.clearInterval(recordingTimerRef.current);
-    if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
-    recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    voiceStreamRef.current?.getTracks().forEach((track) => track.stop());
-  }, []);
+    const run = config.ai
+      ? analyseWithGemini(video.file, video.mimeType, video.durationSeconds, controller.signal)
+      : new Promise<AnalysisResult>((resolve) => window.setTimeout(() => resolve(createMockAnalysis(video.durationSeconds)), 2700));
 
-  function releaseCamera() {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    setStream(null);
-  }
+    run
+      .then((value) => {
+        result = value;
+        setAnalysis(value);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
+        window.clearInterval(ticker);
+        setAnalysisError(reason instanceof Error ? reason.message : 'Analysis failed. Please try again.');
+      });
+    return () => {
+      controller.abort();
+      window.clearInterval(ticker);
+    };
+  }, [screen, video, config, runId]);
 
-  async function selectVideo(file?: File) {
+  /* input */
+  async function selectVideo(file: File | undefined, knownDuration?: number) {
     if (!file) return;
-    cameraRequestIdRef.current += 1;
-    setIsRequestingCamera(false);
     setError(null);
-    setIsPreparing(true);
-    setVideo(null);
     const mimeType = getMimeType(file);
-    if (!mimeType) {
-      setError('Choose an MP4, MOV, or WebM video.');
-      setIsPreparing(false);
-      return;
-    }
-    if (file.size === 0 || file.size > MAX_VIDEO_SIZE_BYTES) {
-      setError('Video must be larger than 0 bytes and no more than 50 MB.');
-      setIsPreparing(false);
-      return;
-    }
+    if (!mimeType) return setError('Choose an MP4, MOV or WebM video.');
+    if (file.size === 0 || file.size > MAX_VIDEO_SIZE_BYTES) return setError(`Clips must be under ${MAX_MB} MB.`);
     try {
-      const durationSeconds = await getVideoDuration(file);
-      if (!Number.isFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > MAX_VIDEO_DURATION_SECONDS) {
-        setError('Video duration must be greater than 0 and no more than 30 seconds.');
-        return;
-      }
-      setVideo({ file, durationSeconds });
+      // Chrome's MediaRecorder WebM has no duration header (reports Infinity) — trust our own timer.
+      let duration = knownDuration ?? (await getVideoDuration(file));
+      if (!Number.isFinite(duration) && knownDuration === undefined) duration = MAX_VIDEO_DURATION_SECONDS;
+      if (duration <= 0 || duration > MAX_VIDEO_DURATION_SECONDS + 0.5) return setError('Clips must be 30 seconds or shorter. Trim it and try again.');
+      recordedAt.current = knownDuration ? new Date() : new Date(file.lastModified || Date.now());
+      setVideo({ file, mimeType, durationSeconds: Math.min(duration, MAX_VIDEO_DURATION_SECONDS) });
       releaseCamera();
     } catch (selectionError) {
       setError(selectionError instanceof Error ? selectionError.message : 'This file could not be opened as a video.');
-    } finally {
-      setIsPreparing(false);
     }
   }
 
-  function captureLocation() {
-    if (!navigator.geolocation) {
-      setLocationMessage('GPS unavailable. Choose a station exit manually.');
+  function startRecording() {
+    const cameraStream = streamRef.current;
+    if (!cameraStream || typeof MediaRecorder === 'undefined') {
+      setError('Camera recording is unavailable here. Upload a clip instead.');
       return;
     }
-    setLocationMessage('Getting GPS accuracy…');
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setLocation({
-          lat: position.coords.latitude,
-          lng: position.coords.longitude,
-          accuracy: position.coords.accuracy,
-        });
-        setLocationMessage('');
-      },
-      (positionError) => {
-        setLocationMessage(positionError.code === positionError.PERMISSION_DENIED ? 'Location permission denied. Choose an exit manually.' : 'GPS unavailable. Choose an exit manually.');
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 },
-    );
-  }
-
-  function beginRecording(cameraStream: MediaStream) {
     const mimeType = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((type) => MediaRecorder.isTypeSupported(type));
-    const recorder = new MediaRecorder(cameraStream, mimeType ? { mimeType } : undefined);
+    const recorder = new MediaRecorder(cameraStream, { ...(mimeType ? { mimeType } : {}), videoBitsPerSecond: RECORDING_BITRATE });
     recorderRef.current = recorder;
-    recordingChunksRef.current = [];
-    recordingStartedAtRef.current = Date.now();
-    recorder.ondataavailable = (event) => {
-      if (event.data.size) recordingChunksRef.current.push(event.data);
-    };
+    chunksRef.current = [];
+    startedAtRef.current = Date.now();
+    recorder.ondataavailable = (event) => event.data.size && chunksRef.current.push(event.data);
     recorder.onstop = () => {
-      const blobType = (recorder.mimeType || mimeType || 'video/webm').split(';')[0];
-      const blob = new Blob(recordingChunksRef.current, { type: blobType });
-      const ext = blobType === 'video/mp4' ? 'mp4' : 'webm';
-      const captured = new File([blob], `paulwaat-recording-${Date.now()}.${ext}`, { type: blobType });
+      const type = (recorder.mimeType || mimeType || 'video/webm').split(';')[0];
+      const seconds = Math.min((Date.now() - startedAtRef.current) / 1000, MAX_VIDEO_DURATION_SECONDS);
+      const file = new File(chunksRef.current, `paulwaat-${Date.now()}.${type === 'video/mp4' ? 'mp4' : 'webm'}`, { type });
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      timerRef.current = null;
       setIsRecording(false);
-      if (recordingTimerRef.current !== null) window.clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = null;
-      void selectVideo(captured);
+      if (seconds < 2) {
+        setError('Hold for at least 2 seconds to capture the footpath.');
+        return;
+      }
+      void selectVideo(file, seconds);
     };
     recorder.start(500);
     setIsRecording(true);
-    setRecordingSeconds(0);
-    recordingTimerRef.current = window.setInterval(() => {
-      const elapsed = Math.floor((Date.now() - recordingStartedAtRef.current) / 1000);
-      setRecordingSeconds(Math.min(elapsed, MAX_VIDEO_DURATION_SECONDS));
-      if (elapsed >= MAX_VIDEO_DURATION_SECONDS && recorder.state === 'recording') recorder.stop();
-    }, 250);
+    setElapsed(0);
+    timerRef.current = window.setInterval(() => {
+      const s = (Date.now() - startedAtRef.current) / 1000;
+      setElapsed(Math.min(s, MAX_VIDEO_DURATION_SECONDS));
+      if (s >= MAX_VIDEO_DURATION_SECONDS && recorder.state === 'recording') recorder.stop();
+    }, 100);
   }
 
-  async function toggleRecording() {
-    if (recorderRef.current?.state === 'recording') {
-      recorderRef.current.stop();
-      return;
-    }
-    if (isRequestingCamera) {
-      cameraRequestIdRef.current += 1;
-      setIsRequestingCamera(false);
-      setError('Camera request cancelled. You can upload a video instead.');
-      return;
-    }
-    setError(null);
-    if (!consent) {
-      setError('Please confirm your consent before recording.');
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setError('Camera recording is unavailable. Use the upload option or your device camera picker.');
-      return;
-    }
-    const requestId = cameraRequestIdRef.current + 1;
-    cameraRequestIdRef.current = requestId;
-    setIsRequestingCamera(true);
-    try {
-      const cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingMode } }, audio: false });
-      if (cameraRequestIdRef.current !== requestId) {
-        cameraStream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-      streamRef.current = cameraStream;
-      setStream(cameraStream);
-      beginRecording(cameraStream);
-    } catch (cameraError) {
-      if (cameraRequestIdRef.current !== requestId) return;
-      const denied = cameraError instanceof DOMException && (cameraError.name === 'NotAllowedError' || cameraError.name === 'PermissionDeniedError');
-      setError(denied ? 'Camera permission was denied. Allow camera access or choose a video file.' : 'Could not start the camera. Check that a camera is connected and available.');
-    } finally {
-      if (cameraRequestIdRef.current === requestId) setIsRequestingCamera(false);
-    }
+  function onShutter() {
+    if (recorderRef.current?.state === 'recording') return recorderRef.current.stop();
+    if (video) return;
+    if (!streamRef.current) return void startCamera();
+    startRecording();
   }
 
   async function flipCamera() {
-    const nextMode = facingMode === 'environment' ? 'user' : 'environment';
-    setFacingMode(nextMode);
-    if (!streamRef.current || !navigator.mediaDevices?.getUserMedia) return;
-    try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: nextMode } }, audio: false });
-      releaseCamera();
-      streamRef.current = nextStream;
-      setStream(nextStream);
-    } catch {
-      setError('Could not switch cameras. The current camera remains selected.');
-    }
+    const next = facingMode === 'environment' ? 'user' : 'environment';
+    setFacingMode(next);
+    await startCamera(next);
   }
 
   async function toggleFlash() {
     const track = streamRef.current?.getVideoTracks()[0];
-    if (!track) {
-      setError('Start the camera before changing flash settings.');
-      return;
-    }
-    const capabilities = track.getCapabilities() as MediaTrackCapabilities & { torch?: boolean };
-    if (!capabilities.torch) {
-      setError('Flash is not supported by this camera.');
-      return;
-    }
-    const next = !flashEnabled;
+    const caps = track?.getCapabilities?.() as (MediaTrackCapabilities & { torch?: boolean }) | undefined;
+    if (!track || !caps?.torch) return setError('Flash isn’t available on this camera.');
     try {
-      await track.applyConstraints({ advanced: [{ torch: next } as MediaTrackConstraintSet] });
-      setFlashEnabled(next);
+      await track.applyConstraints({ advanced: [{ torch: !flashOn } as MediaTrackConstraintSet] });
+      setFlashOn(!flashOn);
     } catch {
-      setError('Could not change the camera flash setting.');
+      setError('Could not change the flash.');
     }
   }
 
   async function toggleVoiceNote() {
-    if (isRecordingVoice) {
-      voiceRecorderRef.current?.stop();
-      return;
-    }
-    if (!consent) {
-      setError('Please confirm your consent before recording a voice note.');
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      setError('Voice recording is unavailable in this browser.');
-      return;
-    }
+    if (voiceState === 'recording') return voiceRecorderRef.current?.stop();
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return setError('Voice notes are unavailable in this browser.');
     try {
-      const audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      voiceStreamRef.current = audioStream;
-      const recorder = new MediaRecorder(audioStream);
+      const audio = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const recorder = new MediaRecorder(audio);
+      const chunks: Blob[] = [];
       voiceRecorderRef.current = recorder;
-      voiceChunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size) voiceChunksRef.current.push(event.data);
-      };
+      recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
       recorder.onstop = () => {
-        audioStream.getTracks().forEach((track) => track.stop());
-        voiceStreamRef.current = null;
-        setIsRecordingVoice(false);
-        const recording = new Blob(voiceChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
-        setVoicePreviewUrl(URL.createObjectURL(recording));
-        setVoiceNoteRecorded(true);
-        setNotes((current) => current || 'Voice note recorded locally for this demo session.');
-        if (voiceTimerRef.current !== null) window.clearTimeout(voiceTimerRef.current);
+        audio.getTracks().forEach((t) => t.stop());
+        setVoiceUrl(URL.createObjectURL(new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })));
+        setVoiceState('saved');
       };
       recorder.start();
-      setIsRecordingVoice(true);
-      voiceTimerRef.current = window.setTimeout(() => recorder.stop(), 15000);
-      setError(null);
-    } catch (voiceError) {
-      const denied = voiceError instanceof DOMException && (voiceError.name === 'NotAllowedError' || voiceError.name === 'PermissionDeniedError');
-      setError(denied ? 'Microphone permission was denied.' : 'Could not start the microphone.');
+      setVoiceState('recording');
+      window.setTimeout(() => recorder.state === 'recording' && recorder.stop(), 15_000);
+    } catch {
+      setError('Microphone permission is off.');
     }
   }
 
-  function replaceVideo() {
+  function retake() {
     setVideo(null);
     setAnalysis(null);
     setScreen('camera');
-    setError(null);
-    setVoiceNoteRecorded(false);
+    void startCamera();
   }
 
-  function updateHazard(index: number, patch: Partial<HazardFinding>) {
-    setAnalysis((current) => current ? { ...current, hazards: current.hazards.map((hazard, i) => i === index ? { ...hazard, ...patch } : hazard) } : current);
-  }
-
-  function toggleAffectedGroup(index: number, group: AffectedGroup) {
-    const hazard = analysis?.hazards[index];
-    if (!hazard) return;
-    const affects = hazard.affects.includes(group) ? hazard.affects.filter((item) => item !== group) : [...hazard.affects, group];
-    updateHazard(index, { affects });
-  }
-
+  /* output */
   function createReport(): AuditReportItem | null {
-    if (!analysis || !video || !selectedStation) return null;
-    const reviewed = validateAnalysisResult(analysis, video.durationSeconds);
-    const now = new Date();
+    if (!analysis || !video) return null;
+    const reviewed = validateAnalysisResult(analysis, Math.ceil(video.durationSeconds));
+    const at = recordedAt.current;
     return {
       id: `audit-${Date.now()}`,
-      stationId: selectedStation.id,
-      stationName: selectedStation.stationName,
-      exitLabel: selectedStation.exitLabel,
-      line: selectedStation.line,
+      stationId: station.id,
+      stationName: station.stationName,
+      exitLabel: station.exitLabel,
+      line: station.line,
       focusAreas: preferences,
-      notes: notes.trim(),
-      createdAt: now.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }),
-      recordedAt: now.toISOString(),
+      notes: voiceState === 'saved' ? 'Voice note recorded on device.' : '',
+      createdAt: at.toISOString(),
+      recordedAt: at.toISOString(),
       clipDurationSeconds: video.durationSeconds,
-      status: 'Sent',
+      status: 'Submitted',
+      recipient: 'PMC',
       walkabilityScore: reviewed.walkability_score,
       summary: reviewed.summary,
       hazards: reviewed.hazards,
       videoFileName: video.file.name,
-      lat: location?.lat,
-      lng: location?.lng,
+      lat: location?.lat ?? station.lat,
+      lng: location?.lng ?? station.lng,
     };
   }
 
   async function postToMap() {
-    let report: AuditReportItem | null;
     try {
-      report = createReport();
-    } catch (validationError) {
-      setError(validationError instanceof Error ? validationError.message : 'Check the edited findings and try again.');
-      return;
-    }
-    if (!report) return;
-    setIsSaving(true);
-    setError(null);
-    try {
+      const report = createReport();
+      if (!report) return;
+      setIsSaving(true);
       await onSaveReport(report);
       onPostToMap();
     } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'The reviewed report could not be saved.');
+      setError(saveError instanceof Error ? saveError.message : 'Check the findings and try again.');
     } finally {
       setIsSaving(false);
     }
@@ -465,232 +355,137 @@ export function RecordTab({
       const report = createReport();
       if (report) onGenerateComplaint(report);
     } catch (validationError) {
-      setError(validationError instanceof Error ? validationError.message : 'Check the findings before creating a complaint.');
+      setError(validationError instanceof Error ? validationError.message : 'Check the findings first.');
     }
   }
 
-  if (screen === 'analysis') {
+  if (screen === 'analysis' && video) {
     return (
-      <div className="fixed inset-0 z-50 overflow-y-auto bg-[#f0f4f9] px-5 pb-[max(env(safe-area-inset-bottom),16px)] pt-[max(env(safe-area-inset-top),18px)]">
-        <div className="mx-auto flex min-h-full max-w-[500px] flex-col">
-          <div className="flex items-center justify-between">
-            <button type="button" onClick={() => setScreen('camera')} className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#444746]" aria-label="Cancel analysis"><X size={20} aria-hidden="true" /></button>
-            <span className="rounded-full bg-[#f3f0ff] px-3 py-1.5 text-xs font-semibold text-[#5b4b8a]">SIMULATED ANALYSIS</span>
-          </div>
-          <div className="flex flex-1 flex-col justify-center py-7">
-            <span className="gemini-gradient flex h-14 w-14 items-center justify-center rounded-[20px] text-white shadow-sm"><Sparkles size={27} aria-hidden="true" /></span>
-            <h1 className="mt-5 text-[28px] font-semibold tracking-tight text-[#1f1f1f]">Analysing walk…</h1>
-            <p className="mt-1 text-sm text-[#5f6368]">{selectedStation?.stationName} · {selectedStation?.exitLabel}</p>
-            {previewUrl && <video src={previewUrl} controls playsInline className="mt-5 aspect-video w-full rounded-[22px] bg-[#1f1f1f] object-cover" />}
-            <div className="mt-5 rounded-[24px] border border-[#e2e7ef] bg-white p-4">
-              <div className="flex items-center justify-between text-xs text-[#5f6368]"><span>Demo analysis progress</span><span className="font-code">{Math.min(analysisStage, 4)}/4</span></div>
-              <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#e8eaed]"><div className="h-full rounded-full bg-[#4285f4] transition-[width] duration-300" style={{ width: `${analysisStage * 25}%` }} /></div>
-              <ul className="mt-4 space-y-3">
-                {ANALYSIS_STAGES.map((stage, index) => {
-                  const done = index < analysisStage;
-                  const active = index === analysisStage && analysisStage < ANALYSIS_STAGES.length;
-                  return <li key={stage} className="flex items-center gap-3 text-sm">
-                    <span className={`flex h-7 w-7 items-center justify-center rounded-full ${done ? 'bg-[#e6f4ea] text-[#137333]' : active ? 'bg-[#e8f0fe] text-[#174ea6]' : 'bg-[#f1f3f4] text-[#8a8d91]'}`}>{done ? <Check size={15} aria-hidden="true" /> : <span className="font-code text-[11px]">{index + 1}</span>}</span>
-                    <span className={done ? 'text-[#444746]' : active ? 'font-medium text-[#1f1f1f]' : 'text-[#777b80]'}>{stage}</span>
-                  </li>;
-                })}
-              </ul>
-            </div>
-            <p className="mt-4 rounded-2xl bg-[#fff4ce] p-3 text-xs leading-5 text-[#6b5200]">
-              Demo-only: no Gemini service is connected. This app does not blur faces or number plates. Avoid identifiable footage.
-            </p>
-          </div>
-        </div>
-      </div>
+      <AnalysingScreen
+        title={title}
+        previewUrl={previewUrl}
+        durationSeconds={video.durationSeconds}
+        stage={stage}
+        hazardTimes={stage >= 2 && analysis ? analysis.hazards.map((h) => h.timestamp_sec) : []}
+        demo={demo}
+        error={analysisError}
+        onBack={retake}
+        onRetry={() => setRunId((n) => n + 1)}
+        onSeeResults={() => setScreen('result')}
+      />
     );
   }
 
   if (screen === 'result' && analysis && video) {
     return (
-      <div className="fixed inset-0 z-50 overflow-y-auto bg-[#f0f4f9] px-4 pb-28 pt-[max(env(safe-area-inset-top),12px)]">
-        <div className="mx-auto max-w-[560px]">
-          <header className="flex items-center justify-between">
-            <button type="button" onClick={onClose} className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-[#444746]" aria-label="Close result"><X size={20} aria-hidden="true" /></button>
-            <span className="rounded-full bg-[#f3f0ff] px-3 py-1.5 text-[10px] font-semibold text-[#5b4b8a]">SIMULATED · NOT GEMINI</span>
-          </header>
-
-          <section className="mt-3 rounded-[26px] border border-[#e2e7ef] bg-white p-4">
-            <div className="flex items-center gap-4">
-              <ScoreRing score={analysis.walkability_score} size={90} />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#5f6368]">Walkability score</p>
-                <h1 className="mt-1 text-xl font-semibold text-[#1f1f1f]">{scoreToneValue?.label} walk</h1>
-                <p className="mt-1 truncate text-xs text-[#5f6368]">{selectedStation?.stationName} · {selectedStation?.exitLabel}</p>
-                <p className="mt-1 text-[10px] text-[#747775]">{new Date().toLocaleDateString()} · {Math.round(video.durationSeconds)} sec clip</p>
-              </div>
-            </div>
-            <div className="gemini-tint mt-4 rounded-2xl p-3.5">
-              <p className="flex items-center gap-2 text-xs font-semibold text-[#5b4b8a]"><Sparkles size={14} aria-hidden="true" /> Demo summary · edit before posting</p>
-              <textarea aria-label="Summary" maxLength={2000} rows={3} value={analysis.summary} onChange={(event) => setAnalysis({ ...analysis, summary: event.target.value })} className="mt-2 w-full resize-y rounded-xl border border-[#ded8f5] bg-white/70 p-3 text-sm leading-5 text-[#3d3a48] outline-none focus:ring-2 focus:ring-[#b4a7e8]" />
-            </div>
-          </section>
-
-          <section className="mt-4 space-y-3">
-            <div className="flex items-end justify-between px-1">
-              <div><h2 className="text-lg font-semibold text-[#1f1f1f]">Detected hazards</h2><p className="text-xs text-[#5f6368]">Review and edit every simulated finding.</p></div>
-              <button type="button" onClick={replaceVideo} className="flex min-h-10 items-center gap-1 rounded-full px-2 text-xs font-semibold text-[#0b57d0]"><RotateCcw size={14} aria-hidden="true" /> Replace</button>
-            </div>
-            {analysis.hazards.length === 0 && <p className="rounded-2xl bg-white p-4 text-sm text-[#5f6368]">No hazards listed. Review the video before posting.</p>}
-            {analysis.hazards.map((hazard, index) => (
-              <article key={`${hazard.type}-${index}`} className="rounded-[24px] border border-[#e2e7ef] bg-white p-4">
-                <div className="flex items-start gap-3">
-                  <span className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${hazard.severity >= 4 ? 'bg-[#fce8e6] text-[#b3261e]' : hazard.severity === 3 ? 'bg-[#fff4ce] text-[#795900]' : 'bg-[#e8f0fe] text-[#174ea6]'}`}><AlertTriangle size={17} aria-hidden="true" /></span>
-                  <div className="min-w-0 flex-1">
-                    <label className="sr-only" htmlFor={`hazard-name-${index}`}>Hazard name</label>
-                    <input id={`hazard-name-${index}`} value={hazard.type} onChange={(event) => updateHazard(index, { type: event.target.value })} className="min-h-10 w-full border-b border-[#e5e8ed] bg-transparent text-base font-semibold text-[#1f1f1f] outline-none focus:border-[#0b57d0]" />
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      <label className="text-[10px] font-medium text-[#5f6368]">Severity
-                        <select aria-label={`Severity for ${hazard.type}`} value={hazard.severity} onChange={(event) => updateHazard(index, { severity: Number(event.target.value) })} className="ml-1 min-h-9 rounded-full bg-[#f1f3f4] px-2 text-xs font-semibold text-[#444746]">
-                          {[1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}/5</option>)}
-                        </select>
-                      </label>
-                      <label className="text-[10px] font-medium text-[#5f6368]">Video time
-                        <input aria-label={`Timestamp for ${hazard.type}`} type="number" min={0} max={Math.floor(video.durationSeconds)} step="1" value={hazard.timestamp_sec} onChange={(event) => updateHazard(index, { timestamp_sec: Number(event.target.value) })} className="ml-1 w-[54px] rounded-full bg-[#f1f3f4] px-2 py-2 font-code text-xs text-[#1f1f1f]" />
-                        <span className="ml-1 font-code text-[10px]">{formatTime(hazard.timestamp_sec)}</span>
-                      </label>
-                    </div>
-                  </div>
-                </div>
-                <label className="mt-3 block text-[10px] font-semibold text-[#5f6368]">Description
-                  <textarea rows={2} maxLength={1000} value={hazard.description} onChange={(event) => updateHazard(index, { description: event.target.value })} className="mt-1 w-full resize-y rounded-xl border border-[#e2e7ef] bg-[#fbfcfe] p-2.5 text-sm font-normal text-[#444746] outline-none focus:border-[#0b57d0]" />
-                </label>
-                <fieldset className="mt-3">
-                  <legend className="mb-2 text-[10px] font-semibold text-[#5f6368]">Who may be affected?</legend>
-                  <div className="flex flex-wrap gap-1.5">
-                    {AFFECTED_GROUPS.map((group) => {
-                      const chosen = hazard.affects.includes(group);
-                      return <button key={group} type="button" onClick={() => toggleAffectedGroup(index, group)} aria-pressed={chosen} className={`min-h-9 rounded-full border px-2.5 text-[10px] font-medium ${chosen ? 'border-[#a8c7fa] bg-[#e8f0fe] text-[#174ea6]' : 'border-[#dadce0] text-[#5f6368]'}`}>{AFFECTED_GROUP_LABELS[group].replace(' pedestrians', '').replace(' users', '')}</button>;
-                    })}
-                  </div>
-                </fieldset>
-                <button type="button" onClick={() => setAnalysis({ ...analysis, hazards: analysis.hazards.filter((_, hazardIndex) => hazardIndex !== index) })} className="mt-3 min-h-10 rounded-full px-3 text-xs font-semibold text-[#b3261e] active:bg-[#fce8e6]">Not a hazard · remove finding</button>
-              </article>
-            ))}
-          </section>
-
-          <section className="mt-4 rounded-[22px] bg-[#fff4ce] p-3.5 text-xs leading-5 text-[#6b5200]">
-            Simulated demo results are not verified AI findings. Check the original clip before posting. No video is uploaded to an AI service.
-          </section>
-          {error && <p role="alert" className="mt-3 rounded-xl bg-[#fce8e6] p-3 text-sm text-[#b3261e]">{error}</p>}
-        </div>
-        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-[#e2e7ef] bg-white/95 px-4 pb-[max(env(safe-area-inset-bottom),10px)] pt-3 backdrop-blur">
-          <div className="mx-auto grid max-w-[560px] grid-cols-2 gap-2">
-            <button type="button" onClick={generateComplaint} className="min-h-12 rounded-full border border-[#c4c7c5] px-2 text-xs font-semibold text-[#1f1f1f]">Generate complaint</button>
-            <button type="button" onClick={() => void postToMap()} disabled={isSaving} className="min-h-12 rounded-full bg-[#0b57d0] px-2 text-xs font-semibold text-white disabled:opacity-60">{isSaving ? 'Posting…' : 'Post to map'}</button>
-          </div>
-        </div>
-      </div>
+      <ResultScreen
+        analysis={analysis}
+        title={title}
+        previewUrl={previewUrl}
+        durationSeconds={video.durationSeconds}
+        recordedAt={recordedAt.current}
+        demo={demo}
+        saving={isSaving}
+        error={error}
+        onChange={setAnalysis}
+        onBack={retake}
+        onPostToMap={() => void postToMap()}
+        onGenerateComplaint={generateComplaint}
+      />
     );
   }
 
+  /* camera */
+  const progress = video ? 100 : (elapsed / MAX_VIDEO_DURATION_SECONDS) * 100;
+  const q = (n: number) => Math.min(progress, n);
+  const phase = video ? 'done' : isRecording ? 'rec' : 'idle';
+  const hint = phase === 'idle' ? 'Point at the footpath, then tap to record' : phase === 'rec' ? 'Walk slowly. Keep the footpath in frame' : `Nice clip. ${Math.round(video!.durationSeconds)} s captured`;
+
   return (
-    <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[#11161d] pt-[max(env(safe-area-inset-top),0px)] text-white">
-      <div className="relative min-h-[360px] flex-1 overflow-hidden">
-        {video && previewUrl ? (
-          <video src={previewUrl} controls playsInline className="absolute inset-0 h-full w-full object-contain" />
-        ) : stream ? (
-          <video ref={cameraVideoRef} muted playsInline className="absolute inset-0 h-full w-full object-cover" />
-        ) : (
-          <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_55%_45%,#34414e_0%,#1d2731_42%,#11161d_82%)]">
-            <div className="absolute left-[12%] top-[35%] h-[45%] w-[76%] rotate-[-8deg] rounded-[45%] border-x-[3px] border-white/10" />
-            <div className="absolute left-[23%] top-[38%] h-[40%] w-[54%] rotate-[-8deg] rounded-[45%] border-x border-dashed border-white/10" />
-          </div>
-        )}
+    <div className="fixed inset-0 z-50 overflow-hidden bg-[#0E1013] text-white">
+      {video && previewUrl ? (
+        <video src={previewUrl} muted autoPlay loop playsInline className="absolute inset-0 h-full w-full object-cover" />
+      ) : stream ? (
+        <video ref={viewfinderRef} muted playsInline autoPlay className={`absolute inset-0 h-full w-full object-cover ${facingMode === 'user' ? '-scale-x-100' : ''}`} />
+      ) : (
+        <svg aria-hidden="true" viewBox="0 0 390 844" preserveAspectRatio="xMidYMid slice" className="absolute inset-0 h-full w-full">
+          <defs>
+            <linearGradient id="cam-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor="#1E2024" /><stop offset="1" stopColor="#2A2C30" /></linearGradient>
+          </defs>
+          <rect width="390" height="844" fill="url(#cam-bg)" />
+          <path d="M0 844 L150 330 L240 330 L390 844Z" fill="#3B3E42" />
+          <path d="M175 510 L245 505 L262 568 L190 580Z" fill="#26282B" />
+        </svg>
+      )}
 
-        <header className="relative z-10 flex items-center justify-between p-4">
-          <button type="button" onClick={onClose} className="flex h-11 w-11 items-center justify-center rounded-full bg-black/35 text-white" aria-label="Close recording"><X size={21} aria-hidden="true" /></button>
-          <button type="button" onClick={() => setShowExitPicker(true)} className="flex min-h-11 max-w-[68%] items-center gap-2 rounded-full bg-black/45 px-3 text-left">
-            <MapPin size={15} className="shrink-0 text-[#a8c7fa]" aria-hidden="true" />
-            <span className="min-w-0 truncate text-xs font-medium">{selectedStation?.stationName} · {selectedStation?.exitLabel}</span>
-            <span className="shrink-0 font-code text-[10px] text-white/70">{location ? `±${Math.round(location.accuracy)}m` : 'GPS —'}</span>
-            <ChevronDown size={14} className="shrink-0" aria-hidden="true" />
-          </button>
-          <button type="button" onClick={() => void toggleFlash()} className={`flex h-11 w-11 items-center justify-center rounded-full ${flashEnabled ? 'bg-[#fbbc04] text-[#1f1f1f]' : 'bg-black/35 text-white'}`} aria-label={flashEnabled ? 'Turn flash off' : 'Turn flash on'}>
-            <Zap size={18} aria-hidden="true" />
-          </button>
-        </header>
-
-        {locationMessage && <p role="status" className="absolute left-4 right-4 top-[76px] z-10 rounded-xl bg-black/65 px-3 py-2 text-xs text-white/90">{locationMessage}</p>}
-
-        {!video && !stream && (
-          <button type="button" onClick={() => void toggleRecording()} className="absolute left-1/2 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/10 px-4 py-2 text-xs font-medium text-white/90">
-            Tap record to enable camera
-          </button>
-        )}
-        {isRecording && (
-          <div className="absolute left-1/2 top-20 z-10 -translate-x-1/2 rounded-full bg-black/55 px-4 py-2 font-code text-sm">
-            <span className="mr-2 inline-block h-2 w-2 animate-pulse rounded-full bg-[#ea4335]" />
-            REC {formatTime(recordingSeconds)} / 00:30
-          </div>
-        )}
-        {!video && !isRecording && (
-          <div className="absolute bottom-4 left-0 right-0 flex justify-center px-4">
-            <p className="rounded-full bg-black/55 px-4 py-2 text-center text-xs text-white/95">Point at the footpath, then tap to record</p>
-          </div>
-        )}
+      <div className="absolute inset-x-4 top-[calc(var(--sat)+0px)] flex items-center justify-between gap-2">
+        <button type="button" onClick={onClose} aria-label="Close camera" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/45"><CloseIcon /></button>
+        <button type="button" onClick={() => setShowExitPicker(true)} disabled={isRecording} className="flex h-9 min-w-0 items-center gap-2 rounded-full bg-black/50 px-3.5 text-[13px] font-medium">
+          <span className={`h-2 w-2 shrink-0 rounded-full ${location ? 'bg-[#34A853]' : 'bg-[#FBBC04]'}`} />
+          <span className="truncate">{title} · {location ? `GPS ±${Math.max(1, Math.round(location.accuracy))} m` : 'GPS…'}</span>
+        </button>
+        <button type="button" onClick={() => void toggleFlash()} aria-label={flashOn ? 'Flash off' : 'Flash on'} aria-pressed={flashOn} className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${flashOn ? 'bg-[#FBBC04] text-ink' : 'bg-black/45'}`}><FlashIcon /></button>
       </div>
 
-      <section className="shrink-0 rounded-t-[30px] bg-[#171d25] px-4 pb-[max(env(safe-area-inset-bottom),12px)] pt-3">
-        {video ? (
-          <>
-            <div className="mb-3 flex items-center justify-between gap-3 text-xs text-white/70">
-              <span className="min-w-0 truncate">{video.file.name}</span>
-              <span className="shrink-0 font-code">{formatTime(video.durationSeconds)} · {(video.file.size / 1048576).toFixed(1)} MB</span>
-            </div>
-            <div className="flex gap-2">
-              <button type="button" onClick={replaceVideo} className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-full border border-white/20 text-sm font-semibold text-white"><RotateCcw size={16} aria-hidden="true" /> Retake</button>
-              <button type="button" disabled={!consent || isPreparing} onClick={() => { setError(null); setScreen('analysis'); }} className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-full bg-[#0b57d0] text-sm font-semibold text-white disabled:opacity-50"><Sparkles size={16} aria-hidden="true" /> Analyse walk</button>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="flex items-center justify-center gap-6">
-              <button type="button" onClick={() => { if (!consent) { setError('Please confirm consent before choosing a video.'); return; } fileInputRef.current?.click(); }} disabled={isRecording} className="flex min-h-[58px] min-w-[72px] flex-col items-center justify-center gap-1 text-white/85 disabled:opacity-40">
-                <Upload size={20} aria-hidden="true" /><span className="text-[10px]">Upload</span>
-              </button>
-              <button type="button" onClick={() => void toggleRecording()} aria-label={isRecording ? 'Stop recording' : isRequestingCamera ? 'Cancel camera request' : 'Start recording'} className={`flex h-[78px] w-[78px] items-center justify-center rounded-full border-[4px] border-white shadow-[0_0_0_3px_rgba(255,255,255,.18)] ${isRecording ? 'bg-[#ea4335]' : 'bg-white/15'}`}>
-                <span className={`block ${isRecording ? 'h-7 w-7 rounded-md bg-white' : 'h-[58px] w-[58px] rounded-full bg-[#ea4335]'}`} />
-              </button>
-              <button type="button" onClick={() => void toggleVoiceNote()} className={`flex min-h-[58px] min-w-[72px] flex-col items-center justify-center gap-1 ${isRecordingVoice ? 'text-[#f28b82]' : 'text-white/85'}`}>
-                <Mic size={20} aria-hidden="true" /><span className="text-[10px]">{isRecordingVoice ? 'Stop note' : 'Voice note'}</span>
-              </button>
-            </div>
-            {isRequestingCamera && <p role="status" className="mt-2 text-center text-xs text-[#fbbc04]">Waiting for camera permission… You can cancel or upload a video.</p>}
-            <div className="mt-3 flex items-center justify-center gap-3">
-              <button type="button" onClick={() => void flipCamera()} disabled={isRecording} className="flex min-h-10 items-center gap-1.5 rounded-full px-3 text-xs text-white/75 disabled:opacity-40"><FlipHorizontal size={15} aria-hidden="true" /> Flip camera</button>
-              <button type="button" onClick={captureLocation} className="flex min-h-10 items-center gap-1.5 rounded-full px-3 text-xs text-white/75"><MapPin size={15} aria-hidden="true" /> {location ? `GPS ±${Math.round(location.accuracy)}m` : 'Capture GPS'}</button>
-            </div>
-          </>
-        )}
+      <div className="absolute inset-x-6 top-[calc(var(--sat)+58px)] flex flex-col items-center gap-2">
+        <span className="flex items-center gap-2 rounded-[20px] bg-white/95 px-4 py-2.5 text-[13px] font-medium text-ink shadow-[0_0_0_2px_#969DFF]">
+          <GeminiSpark size={16} /> {hint}
+        </span>
+        {error && <span role="alert" className="animate-sheet rounded-2xl bg-[#FCE8E6] px-4 py-2.5 text-center text-[13px] text-[#B3261E]">{error}</span>}
+      </div>
 
-        <label className="mt-2 flex items-start gap-2.5 rounded-2xl bg-white/5 px-3 py-2.5 text-[10px] leading-4 text-white/75">
-          <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-[#4285f4]" />
-          <span>I consent to capture this video or voice note for the local demo. Nothing is sent to AI or uploaded to a service. Avoid identifiable faces and private information.</span>
-        </label>
-        {isRecordingVoice && <p role="status" className="mt-2 text-center text-[10px] text-[#f28b82]">Recording voice note · maximum 15 seconds</p>}
-        {voiceNoteRecorded && <div className="mt-2 space-y-1 text-center text-[10px] text-[#a8c7fa]"><p>Voice note captured for this session; no transcription is generated.</p>{voicePreviewUrl && <audio controls src={voicePreviewUrl} aria-label="Recorded voice note" className="mx-auto h-9 max-w-full" />}</div>}
-        {isPreparing && <p className="mt-2 text-center text-xs text-white/75">Preparing local video preview…</p>}
-        {error && <p role="alert" className="mt-2 rounded-xl bg-[#fce8e6] px-3 py-2 text-xs text-[#b3261e]">{error}</p>}
-        <input ref={fileInputRef} type="file" accept={ALLOWED_VIDEO_TYPES.join(',')} className="sr-only" onChange={(event) => { void selectVideo(event.target.files?.[0]); event.target.value = ''; }} />
-      </section>
+      <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-[18px] px-6 pb-[max(var(--sab),20px)]">
+        <span className={`rounded-[14px] px-3.5 py-1.5 font-code text-[15px] ${isRecording ? 'bg-[#B3261E]' : 'bg-black/50'}`}>
+          {isRecording && '● '}{mmss(video ? video.durationSeconds : elapsed)} / 00:30
+        </span>
+
+        <div className="flex w-full items-center justify-between">
+          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isRecording} aria-label="Upload a video from gallery" className="flex h-[52px] w-[52px] items-center justify-center rounded-[14px] border-2 border-white/80 bg-[#5E6064] disabled:opacity-40"><UploadIcon /></button>
+          <button
+            type="button"
+            onClick={onShutter}
+            aria-label={isRecording ? 'Stop recording' : 'Start recording'}
+            className="flex h-[92px] w-[92px] items-center justify-center rounded-full"
+            style={{ background: `conic-gradient(#4285F4 0 ${q(25)}%, #EA4335 0 ${q(50)}%, #FBBC04 0 ${q(75)}%, #34A853 0 ${q(100)}%, rgba(255,255,255,.35) 0)` }}
+          >
+            <span className="flex h-[78px] w-[78px] items-center justify-center rounded-full bg-[#0E1013]">
+              <span className={`transition-all duration-200 ${phase === 'rec' ? 'h-[30px] w-[30px] rounded-lg bg-[#EA4335]' : `h-[66px] w-[66px] rounded-full ${phase === 'done' ? 'bg-[#34A853]' : 'bg-white'}`}`} />
+            </span>
+          </button>
+          <button type="button" onClick={() => void flipCamera()} disabled={isRecording || Boolean(video)} aria-label="Flip camera" className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-white/[.18] disabled:opacity-40"><FlipIcon /></button>
+        </div>
+
+        {video ? (
+          <div className="flex w-full gap-2.5">
+            <button type="button" onClick={retake} className="h-[52px] rounded-full border border-white/50 px-5 text-[15px] font-semibold">Retake</button>
+            <button type="button" onClick={() => { setAnalysis(null); setScreen('analysis'); }} disabled={!config} className="gemini-action flex h-[52px] flex-1 items-center justify-center gap-2 rounded-full text-[15px] font-semibold disabled:opacity-60">
+              <GeminiSpark size={16} white /> Analyse with Gemini
+            </button>
+          </div>
+        ) : (
+          <div className="flex gap-1 rounded-[22px] bg-black/50 p-1">
+            <span className="flex h-9 items-center rounded-full bg-white px-[18px] text-[14px] font-semibold text-ink">Record</span>
+            <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isRecording} className="h-9 rounded-full px-[18px] text-[14px] font-medium">Upload</button>
+            <button type="button" onClick={() => void toggleVoiceNote()} aria-pressed={voiceState === 'recording'} className={`h-9 rounded-full px-[18px] text-[14px] font-medium ${voiceState === 'recording' ? 'text-[#F28B82]' : ''}`}>
+              {voiceState === 'recording' ? '● Stop note' : voiceState === 'saved' ? '✓ Voice note' : '+ Voice note'}
+            </button>
+          </div>
+        )}
+        {voiceUrl && !video && <audio controls src={voiceUrl} aria-label="Voice note" className="h-8 w-full max-w-[280px]" />}
+      </div>
+
+      <input ref={fileInputRef} type="file" accept="video/mp4,video/quicktime,video/webm,video/*" className="sr-only" onChange={(e) => { void selectVideo(e.target.files?.[0]); e.target.value = ''; }} />
 
       {showExitPicker && (
-        <div className="fixed inset-0 z-[60] flex items-end bg-black/50 p-3" role="dialog" aria-modal="true" aria-label="Choose metro exit">
-          <div className="mx-auto w-full max-w-[520px] rounded-[28px] bg-white p-4 text-[#1f1f1f]">
-            <div className="flex items-center justify-between">
-              <div><p className="text-xs text-[#5f6368]">Manual location</p><h2 className="mt-1 text-lg font-semibold">Choose a metro exit</h2></div>
-              <button type="button" onClick={() => setShowExitPicker(false)} className="flex h-11 w-11 items-center justify-center rounded-full bg-[#f1f3f4]" aria-label="Close exit selector"><X size={19} aria-hidden="true" /></button>
-            </div>
-            <div className="mt-3 max-h-[50dvh] space-y-1 overflow-y-auto">
-              {stations.map((station) => (
-                <button key={station.id} type="button" onClick={() => { onSelectStation(station.id); setLocation(null); setShowExitPicker(false); }} className={`flex min-h-12 w-full items-center justify-between rounded-xl px-3 text-left ${station.id === selectedStationId ? 'bg-[#e8f0fe] text-[#174ea6]' : 'active:bg-[#f1f3f4]'}`}>
-                  <span><span className="block text-sm font-semibold">{station.stationName} · {station.exitLabel}</span><span className="block text-xs text-[#5f6368]">{station.line} · {station.neighborhood}</span></span>
-                  {station.id === selectedStationId && <Check size={17} aria-hidden="true" />}
+        <div role="dialog" aria-modal="true" aria-label="Choose metro exit" className="fixed inset-0 z-[60] flex items-end bg-black/50" onClick={() => setShowExitPicker(false)}>
+          <div className="animate-sheet w-full rounded-t-[28px] bg-white px-5 pb-[max(var(--sab),16px)] pt-2.5 text-ink" onClick={(e) => e.stopPropagation()}>
+            <span className="mx-auto mb-3 block h-1 w-9 rounded-full bg-outline" />
+            <h2 className="mb-2 text-[19px] font-semibold">Which exit are you at?</h2>
+            <div className="max-h-[55dvh] overflow-y-auto">
+              {stations.map((s) => (
+                <button key={s.id} type="button" onClick={() => { onSelectStation(s.id); setShowExitPicker(false); }} className={`flex min-h-[52px] w-full flex-col justify-center rounded-2xl px-3 text-left ${s.id === station.id ? 'bg-tonal' : 'active:bg-surface'}`}>
+                  <span className="text-[15px] font-semibold">{s.stationName} · {s.exitLabel}</span>
+                  <span className="text-[12px] text-muted">{s.line} · {s.neighborhood}</span>
                 </button>
               ))}
             </div>

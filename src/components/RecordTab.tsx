@@ -10,7 +10,7 @@ import {
 import { createMockAnalysis } from '../data/demo';
 import type { AuditReportItem, MetroStationExit } from '../data/stations';
 import { ANALYSIS_STAGES, AnalysingScreen, ResultScreen } from './AuditScreens';
-import { CloseIcon, FlashIcon, FlipIcon, GeminiSpark, UploadIcon } from './icons';
+import { CheckIcon, CloseIcon, FlashIcon, FlipIcon, GeminiSpark, UploadIcon } from './icons';
 
 interface RecordTabProps {
   stations: MetroStationExit[];
@@ -32,7 +32,7 @@ interface SelectedVideo {
 type Screen = 'camera' | 'analysis' | 'result';
 
 const MIME_BY_EXTENSION: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
-// 2.5 Mbps keeps a 30 s clip near 9 MB — quick to upload on mobile data.
+// 2.5 Mbps keeps a 30 s clip near 9 MB: quick to upload on mobile data.
 const RECORDING_BITRATE = 2_500_000;
 const MAX_MB = Math.round(MAX_VIDEO_SIZE_BYTES / 1048576);
 
@@ -216,7 +216,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     if (!mimeType) return setError('Choose an MP4, MOV or WebM video.');
     if (file.size === 0 || file.size > MAX_VIDEO_SIZE_BYTES) return setError(`Clips must be under ${MAX_MB} MB.`);
     try {
-      // Chrome's MediaRecorder WebM has no duration header (reports Infinity) — trust our own timer.
+      // Chrome's MediaRecorder WebM has no duration header (reports Infinity): trust our own timer.
       let duration = knownDuration ?? (await getVideoDuration(file));
       if (!Number.isFinite(duration) && knownDuration === undefined) duration = MAX_VIDEO_DURATION_SECONDS;
       if (duration <= 0 || duration > MAX_VIDEO_DURATION_SECONDS + 0.5) return setError('Clips must be 30 seconds or shorter. Trim it and try again.');
@@ -446,7 +446,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
 
       <div className="absolute inset-x-0 bottom-0 flex flex-col items-center gap-[18px] px-6 pb-[max(var(--sab),20px)]">
         <span className={`rounded-[14px] px-3.5 py-1.5 font-code text-[15px] ${isRecording ? 'bg-[#B3261E]' : 'bg-black/50'}`}>
-          {isRecording && '● '}{mmss(video ? video.durationSeconds : elapsed)} / 00:30
+          {isRecording && <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-current align-middle" />}{mmss(video ? video.durationSeconds : elapsed)} / 00:30
         </span>
 
         <div className="flex w-full items-center justify-between">
@@ -477,7 +477,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
             <span className="flex h-9 items-center rounded-full bg-white px-[18px] text-[14px] font-semibold text-ink">Record</span>
             <button type="button" onClick={() => fileInputRef.current?.click()} disabled={isRecording} className="h-9 rounded-full px-[18px] text-[14px] font-medium">Upload</button>
             <button type="button" onClick={() => void toggleVoiceNote()} aria-pressed={voiceState === 'recording'} className={`h-9 rounded-full px-[18px] text-[14px] font-medium ${voiceState === 'recording' ? 'text-[#F28B82]' : ''}`}>
-              {voiceState === 'recording' ? '● Stop note' : voiceState === 'saved' ? '✓ Voice note' : '+ Voice note'}
+              {voiceState === 'recording' ? <><span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-current align-middle" />Stop note</> : voiceState === 'saved' ? <span className="flex items-center gap-1"><CheckIcon size={14} />Voice note</span> : '+ Voice note'}
             </button>
           </div>
         )}

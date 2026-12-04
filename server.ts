@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, type Content, type FunctionDeclaration } from '@google/genai';
 import { Storage } from '@google-cloud/storage';
 import dotenv from 'dotenv';
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from 'express';
@@ -10,8 +10,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AFFECTED_GROUPS, MAX_VIDEO_DURATION_SECONDS, MAX_VIDEO_SIZE_BYTES, validateAnalysisResult } from './src/data/analysis.js';
-import { PUNE_METRO_EXITS, type AuditReportItem } from './src/data/stations.js';
+import { AUTHORITIES, complaintBody, type Authority, type ComplaintDraft } from './src/data/complaint.js';
+import { METRO_STATIONS, PUNE_METRO_EXITS, type AuditReportItem } from './src/data/stations.js';
 import { getVideoDurationSeconds } from './src/data/video.js';
+import { spokenLanguage } from './src/data/voice.js';
 
 dotenv.config();
 // A stray rejection inside a Google client library must not take the whole server down.
@@ -21,7 +23,7 @@ const gcpProject = process.env.GOOGLE_CLOUD_PROJECT?.trim();
 const app = express();
 app.set('trust proxy', true); // Cloud Run sits behind Google's front end.
 app.disable('x-powered-by');
-app.use(express.json({ limit: '128kb' }));
+app.use(express.json({ limit: '1.5mb' })); // the agent's voice clips arrive inline (~15 s of audio)
 app.use((_request, response, next) => {
   response.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=(self)');
   response.setHeader('X-Content-Type-Options', 'nosniff');
@@ -71,7 +73,7 @@ const userOf = (request: Request) => (request as AuthedRequest).user;
 // ponytail: in-memory per-user limit, per instance (max 3); move to Firestore counters if abuse appears.
 const recentRequests = new Map<string, number[]>();
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
-const RATE_LIMIT_REQUESTS = 30; // per user per window, shared by upload, analyse, complaint and new reports
+const RATE_LIMIT_REQUESTS = 60; // per user per window, shared by every Gemini call and new reports (a spoken agent turn uses two)
 function rateLimit(request: Request, response: Response, next: NextFunction) {
   const now = Date.now();
   const key = userOf(request).uid;
@@ -265,7 +267,7 @@ app.post('/api/reports/:id/sent', requireUser, route(async (request, response) =
   response.json({ ok: true });
 }));
 
-// "Still broken" / "It's fixed" — one vote per person per hazard.
+// "Still broken" / "It's fixed": one vote per person per hazard.
 app.post('/api/reports/:id/hazards/:index/:vote(confirm|fixed)', requireUser, route(async (request, response) => {
   const ref = db!.collection('reports').doc(request.params.id);
   const snapshot = await ref.get();
@@ -285,8 +287,25 @@ app.post('/api/reports/:id/hazards/:index/:vote(confirm|fixed)', requireUser, ro
  * Locally: `gcloud auth application-default login` and set the same env vars. */
 const gcpLocation = process.env.GOOGLE_CLOUD_LOCATION?.trim() || 'global';
 const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
+const imageModel = process.env.GEMINI_IMAGE_MODEL?.trim() || 'gemini-2.5-flash-image';
+const ttsModel = process.env.GEMINI_TTS_MODEL?.trim() || 'gemini-2.5-flash-tts';
+const ttsVoice = process.env.GEMINI_TTS_VOICE?.trim() || 'Sulafat'; // also good: Achernar, Aoede, Leda, Kore, Despina
+/** Stroll's copy style has no em dashes; Gemini likes them, so swap them for commas. */
+const plain = (text: string | undefined) => (text ?? '').replace(/\s*\u2014\s*/g, ', ');
 const videoBucket = process.env.VIDEO_BUCKET?.trim() ? new Storage().bucket(process.env.VIDEO_BUCKET.trim()) : null;
 const genAI = gcpProject ? new GoogleGenAI({ vertexai: true, project: gcpProject, location: gcpLocation }) : null;
+/** Gemini call with retries: Vertex returns 429/503 when shared capacity is briefly short. */
+async function generate(params: Parameters<GoogleGenAI['models']['generateContent']>[0]) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await genAI!.models.generateContent(params);
+    } catch (error) {
+      const status = (error as { status?: number }).status;
+      if (attempt >= 3 || (status !== 429 && status !== 503)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1000 * 2 ** attempt + Math.random() * 500)); // ~1 s, 2 s, 4 s
+    }
+  }
+}
 const OBJECT_NAME = /^uploads\/[0-9a-f-]{36}\.(mp4|mov|webm)$/;
 const EXTENSION_BY_TYPE: Record<string, string> = { 'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/webm': 'webm' };
 
@@ -378,7 +397,7 @@ app.post('/api/analyse', requireUser, rateLimit, async (request, response) => {
     }
     const limit = Math.ceil(durationSeconds);
 
-    const result = await genAI.models.generateContent({
+    const result = await generate({
       model: geminiModel,
       contents: [
         {
@@ -425,7 +444,7 @@ walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary i
 
     let parsedResult: unknown;
     try {
-      parsedResult = JSON.parse(result.text ?? '');
+      parsedResult = JSON.parse(plain(result.text));
     } catch {
       respondError(response, 502, 'INVALID_AI_RESPONSE', 'Gemini returned an unreadable response. Please retry.');
       return;
@@ -450,6 +469,33 @@ walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary i
 
 const LANGUAGE_NAMES: Record<string, string> = { en: 'English', mr: 'Marathi (Devanagari script)', hi: 'Hindi (Devanagari script)' };
 
+type ComplaintInput = Pick<AuditReportItem, 'stationName' | 'exitLabel' | 'line' | 'walkabilityScore' | 'summary' | 'hazards'>;
+
+async function draftComplaint(report: ComplaintInput, language: string, recipient: string): Promise<ComplaintDraft> {
+  const hazards = (report.hazards ?? []).slice(0, 20);
+  const result = await generate({
+    model: geminiModel,
+    contents: `Write a short, factual civic complaint in ${LANGUAGE_NAMES[language]} to ${recipient} about the pedestrian route at a Pune Metro exit, based only on this human-reviewed audit. Do not invent laws, reference numbers, names, measurements or hazards that are not listed.
+Return JSON: subject (one line, under 15 words, names the station and exit), impact (one or two sentences: who is forced into danger and how), action (one sentence: the specific repair requested, with a 30-day timeline).
+Audit: ${JSON.stringify({ station: report.stationName, exit: report.exitLabel, line: report.line, walkability: report.walkabilityScore, summary: report.summary, hazards: hazards.map((h) => ({ type: h.type, severity: h.severity, description: h.description, affects: h.affects })) })}`,
+    config: {
+      temperature: 0.3,
+      responseMimeType: 'application/json',
+      responseJsonSchema: {
+        type: 'object',
+        properties: { subject: { type: 'string' }, impact: { type: 'string' }, action: { type: 'string' } },
+        required: ['subject', 'impact', 'action'],
+      },
+    },
+  });
+  const draft = JSON.parse(plain(result.text)) as Record<string, unknown>;
+  const fields = ['subject', 'impact', 'action'] as const;
+  if (!fields.every((key) => typeof draft[key] === 'string' && (draft[key] as string).trim() && (draft[key] as string).length <= 2000)) {
+    throw new Error('The complaint draft was invalid.');
+  }
+  return { subject: (draft.subject as string).trim(), impact: (draft.impact as string).trim(), action: (draft.action as string).trim() };
+}
+
 app.post('/api/complaints/generate', requireUser, rateLimit, async (request, response) => {
   if (!genAI) {
     respondError(response, 503, 'AI_NOT_CONFIGURED', 'Complaint drafting is not configured on this server.');
@@ -467,47 +513,283 @@ app.post('/api/complaints/generate', requireUser, rateLimit, async (request, res
     respondError(response, 400, 'INVALID_REPORT', 'The report details are invalid.');
     return;
   }
-
   try {
-    const result = await genAI.models.generateContent({
-      model: geminiModel,
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: `Write a short, factual civic complaint in ${LANGUAGE_NAMES[language]} to ${recipient} about the pedestrian route at a Pune Metro exit, based only on this human-reviewed audit. Do not invent laws, reference numbers, names, measurements or hazards that are not listed.
-Return JSON: subject (one line, under 15 words, names the station and exit), impact (one or two sentences: who is forced into danger and how), action (one sentence: the specific repair requested, with a 30-day timeline).
-Audit: ${JSON.stringify({ station: report.stationName, exit: report.exitLabel, line: report.line, walkability: report.walkabilityScore, summary: report.summary, hazards: hazards.map((h: Record<string, unknown>) => ({ type: h.type, severity: h.severity, description: h.description, affects: h.affects })) })}`,
-            },
-          ],
-        },
-      ],
-      config: {
-        temperature: 0.3,
-        responseMimeType: 'application/json',
-        responseJsonSchema: {
-          type: 'object',
-          properties: { subject: { type: 'string' }, impact: { type: 'string' }, action: { type: 'string' } },
-          required: ['subject', 'impact', 'action'],
-        },
-      },
-    });
-    const draft = JSON.parse(result.text ?? '') as Record<string, unknown>;
-    const fields = ['subject', 'impact', 'action'] as const;
-    if (!fields.every((key) => typeof draft[key] === 'string' && (draft[key] as string).trim() && (draft[key] as string).length <= 2000)) {
-      respondError(response, 502, 'INVALID_AI_RESPONSE', 'The complaint draft was invalid.');
-      return;
-    }
-    response.json({
-      complaint: { subject: (draft.subject as string).trim(), impact: (draft.impact as string).trim(), action: (draft.action as string).trim() },
-      notice: 'This is an editable draft and has not been submitted to any authority.',
-    });
+    const complaint = await draftComplaint({ ...report, hazards }, language, recipient);
+    response.json({ complaint, notice: 'This is an editable draft and has not been submitted to any authority.' });
   } catch (error) {
     console.error('Gemini complaint drafting failed.', error);
     respondError(response, 502, 'COMPLAINT_GENERATION_FAILED', 'The complaint draft could not be generated.');
   }
 });
+
+/* See it fixed: Gemini's image model repaints the hazard frame as it should look after repair.
+ * The frame comes from the user's own clip (grabbed in the browser), so nothing extra is stored. */
+app.post('/api/visualise', requireUser, rateLimit, route(async (request, response) => {
+  if (!genAI) return respondError(response, 503, 'AI_NOT_CONFIGURED', 'Image generation is not configured on this server.');
+  const { image, hazard } = request.body ?? {};
+  // "/9j/" is a base64 JPEG header; ~1 MB of base64 is plenty for a 768 px frame.
+  if (typeof image !== 'string' || !image.startsWith('/9j/') || image.length > 1_400_000 ||
+      typeof hazard?.type !== 'string' || hazard.type.length > 100 ||
+      typeof hazard?.description !== 'string' || hazard.description.length > 1000) {
+    return respondError(response, 400, 'INVALID_FRAME', 'The frame or hazard details are invalid.');
+  }
+  const result = await generate({
+    model: imageModel,
+    contents: [{
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: 'image/jpeg', data: image } },
+        { text: `Edit this phone photo of the footpath outside a Pune Metro exit to show it after a proper repair by the city. Fix only this hazard: ${hazard.type}. ${hazard.description}
+Show what good repair looks like: level, continuous paving; a gentle kerb ramp where people cross; a tactile guide strip if the path has one; vehicles or obstructions moved off the footpath if they were the problem. Keep the same camera angle, buildings, road, sky and lighting. Photorealistic, as if the same phone took it. No text, labels or arrows.` },
+      ],
+    }],
+    config: { responseModalities: ['IMAGE'], temperature: 0.4 },
+  });
+  const picture = result.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
+  if (!picture?.data) return respondError(response, 502, 'NO_IMAGE', 'Gemini could not draw this one. Try another hazard.');
+  response.json({ image: `data:${picture.mimeType ?? 'image/png'};base64,${picture.data}`, notice: 'AI illustration of a possible repair, not a real photo.' });
+}));
+
+/* Ask Stroll's voice: Gemini TTS, streamed as raw 24 kHz 16-bit mono PCM so the phone starts
+ * playing after ~1 s instead of waiting for the whole clip. The style line sets the persona. */
+const SPEAKING_STYLE = {
+  mr: { code: 'mr-IN', style: 'a warm, friendly young woman from Pune, speaking natural everyday Marathi' },
+  hi: { code: 'hi-IN', style: 'a warm, friendly young woman from Pune, speaking natural everyday Hindi' },
+  en: { code: 'en-IN', style: 'a warm, friendly young woman from Pune, speaking Indian English with a light Marathi accent' },
+} as const;
+
+app.post('/api/speak', requireUser, rateLimit, route(async (request, response) => {
+  if (!genAI) return respondError(response, 503, 'AI_NOT_CONFIGURED', 'Voice is not available right now.');
+  const text = typeof request.body?.text === 'string' ? request.body.text.trim().slice(0, 1200) : '';
+  if (!text) return respondError(response, 400, 'NOTHING_TO_SAY', 'Nothing to read aloud.');
+  const { code, style } = SPEAKING_STYLE[spokenLanguage(text)];
+  const stream = await genAI.models.generateContentStream({
+    model: ttsModel,
+    contents: [{ role: 'user', parts: [{ text: `Read this aloud as ${style}, at a relaxed conversational pace, like she is helping a neighbour: ${text}` }] }],
+    config: { responseModalities: ['AUDIO'], speechConfig: { languageCode: code, voiceConfig: { prebuiltVoiceConfig: { voiceName: ttsVoice } } } },
+  });
+  response.setHeader('Content-Type', 'audio/L16; rate=24000; channels=1');
+  response.setHeader('Cache-Control', 'no-store');
+  try {
+    for await (const chunk of stream) {
+      const data = chunk.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData?.data;
+      if (data) response.write(Buffer.from(data, 'base64'));
+    }
+  } catch (error) {
+    console.error('Gemini TTS stream failed.', error); // headers are sent; the client falls back to the phone's voice
+  }
+  response.end();
+}));
+
+/* ───────────── Ask Stroll: a Gemini agent with tools ─────────────
+ * Gemini plans and calls tools in a loop (max AGENT_STEPS). Server tools read live data
+ * from Firestore or Google Search; "action" tools never act on their own: they queue a
+ * card the user must tap (open a screen, start an audit, send an email from their Gmail). */
+const AGENT_STEPS = 6;
+const STATION_NAMES = METRO_STATIONS.map((s) => s.name);
+const GROUP_NAMES = ['wheelchair', 'elderly', 'pram', 'visually_impaired'];
+
+type AgentAction =
+  | { type: 'open'; screen: 'map' | 'reports' | 'exit' | 'record'; exitId?: string; label: string }
+  | { type: 'email'; reportId: string; authority: Authority; to: string; subject: string; body: string; language: string };
+
+const metresBetween = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
+  Math.round(Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos((a.lat * Math.PI) / 180)) * 111_320);
+
+const AGENT_TOOLS = [
+  {
+    name: 'find_nearest_exits',
+    description: "Metro exits closest to the user's current location, with their latest walkability score. Use when the user asks what is near them.",
+    parametersJsonSchema: { type: 'object', properties: { limit: { type: 'integer', description: 'How many exits, 1-5' } } },
+  },
+  {
+    name: 'get_station_status',
+    description: 'Live community audit data for one Pune Metro station: every exit, its latest walkability score (0-100), open hazards and who they affect, and how many audits exist.',
+    parametersJsonSchema: { type: 'object', properties: { station: { type: 'string', enum: STATION_NAMES } }, required: ['station'] },
+  },
+  {
+    name: 'list_my_reports',
+    description: "The signed-in user's own reports: id, station, exit, score, hazards, status (Submitted, Sent, In progress, Fixed) and date.",
+  },
+  {
+    name: 'search_web',
+    description: 'Google Search for current public information, e.g. a civic helpline, an office address, a news item about a station. Returns an answer with source links.',
+    parametersJsonSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+  },
+  {
+    name: 'open_in_app',
+    description: 'Show the user a button that opens a screen: map, their reports, a station exit page, or the camera to record a new 30-second audit at an exit.',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        screen: { type: 'string', enum: ['map', 'reports', 'exit', 'record'] },
+        station: { type: 'string', enum: STATION_NAMES, description: 'Required for exit and record.' },
+        exit_label: { type: 'string', description: 'Optional exit, e.g. "Exit B". Defaults to the first exit.' },
+      },
+      required: ['screen'],
+    },
+  },
+  {
+    name: 'email_complaint',
+    description: "Draft a complaint email for one of the user's reports and show it with a Send button. Nothing is sent until the user taps Send; it then goes from their own Gmail.",
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        report_id: { type: 'string' },
+        authority: { type: 'string', enum: ['PMC', 'Maha Metro'], description: 'PMC for footpaths, kerbs, drains, encroachment on city roads; Maha Metro for the station, its stairs, lifts, gates and premises.' },
+        language: { type: 'string', enum: ['en', 'mr', 'hi'] },
+      },
+      required: ['report_id', 'authority', 'language'],
+    },
+  },
+];
+
+function agentInstruction(user: SignedInUser, where: { lat: number; lng: number } | null) {
+  return `You are Stroll, a helpful agent inside a Pune app that audits footpaths outside Pune Metro exits for wheelchair users, elderly people, parents with prams and people with low vision.
+The user is ${user.name || 'a commuter'}. Today is ${new Date().toDateString()}. Their location is ${where ? `${where.lat.toFixed(5)}, ${where.lng.toFixed(5)}` : 'unknown'}.
+Reply in the language the user used (English, Marathi or Hindi; Devanagari for Marathi and Hindi). Keep replies short enough to be read aloud: 1-3 sentences, no markdown, no lists unless asked.
+Use tools for every fact about stations, scores, hazards, reports and helplines; never invent numbers, scores, addresses or phone numbers. If a tool returns no data, say so plainly.
+Station names must be one of: ${STATION_NAMES.join(', ')}.
+Contacts you may state without searching: PMC CARE ${AUTHORITIES.PMC.phone}, ${AUTHORITIES.PMC.email}; Maha Metro Pune ${AUTHORITIES['Maha Metro'].phone}, ${AUTHORITIES['Maha Metro'].email}.
+When the user wants to act (report, record, send, see something), call the matching action tool so they get a button, then tell them what you prepared. You cannot send anything yourself; the user taps Send.`;
+}
+
+async function runAgentTool(name: string, args: Record<string, unknown>, user: SignedInUser, where: { lat: number; lng: number } | null, actions: AgentAction[]): Promise<Record<string, unknown>> {
+  const exitsOf = (station: string) => PUNE_METRO_EXITS.filter((e) => e.stationName === station);
+  const reportsAt = async (station: string) =>
+    (await db!.collection('reports').where('stationName', '==', station).limit(100).get()).docs
+      .map((d) => toClient(d.id, d.data() as StoredReport, user.uid))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const openHazards = (r: AuditReportItem) => (r.hazards ?? []).filter((_, i) => !r.fixedHazardIds?.includes(`${r.id}-hazard-${i}`));
+
+  switch (name) {
+    case 'find_nearest_exits': {
+      if (!where) return { error: 'Location unknown. Ask the user to allow location, or to name a station.' };
+      const limit = Math.min(5, Math.max(1, Number(args.limit) || 3));
+      const nearest = [...PUNE_METRO_EXITS].sort((a, b) => metresBetween(where, a) - metresBetween(where, b)).slice(0, limit);
+      return {
+        exits: await Promise.all(nearest.map(async (e) => {
+          const latest = (await reportsAt(e.stationName)).find((r) => r.stationId === e.id);
+          return { station: e.stationName, exit: e.exitLabel, metres_away: metresBetween(where, e), latest_score: latest?.walkabilityScore ?? null, open_hazards: latest ? openHazards(latest).length : null };
+        })),
+      };
+    }
+    case 'get_station_status': {
+      const station = String(args.station);
+      if (!STATION_NAMES.includes(station)) return { error: 'Unknown station.' };
+      const reports = await reportsAt(station);
+      return {
+        station,
+        lines: METRO_STATIONS.find((s) => s.name === station)?.lines,
+        exits: exitsOf(station).map((e) => {
+          const mine = reports.filter((r) => r.stationId === e.id);
+          const latest = mine[0];
+          return {
+            exit: e.exitLabel,
+            audits: mine.length,
+            latest_score: latest?.walkabilityScore ?? null,
+            last_audited: latest?.recordedAt ?? null,
+            summary: latest?.summary ?? null,
+            open_hazards: latest ? openHazards(latest).map((h) => ({ type: h.type, severity: h.severity, affects: h.affects, confirmations: h.confirmations })) : [],
+          };
+        }),
+      };
+    }
+    case 'list_my_reports': {
+      const mine = (await db!.collection('reports').where('uid', '==', user.uid).limit(50).get()).docs
+        .map((d) => toClient(d.id, d.data() as StoredReport, user.uid))
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return { reports: mine.map((r) => ({ id: r.id, station: r.stationName, exit: r.exitLabel, score: r.walkabilityScore, status: r.status, recorded: r.recordedAt, hazards: (r.hazards ?? []).map((h) => h.type) })) };
+    }
+    case 'search_web': {
+      const result = await generate({
+        model: geminiModel,
+        contents: `${String(args.query).slice(0, 300)} (context: Pune, Maharashtra, India)`,
+        config: { tools: [{ googleSearch: {} }], temperature: 0.2 },
+      });
+      const sources = (result.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [])
+        .flatMap((c) => (c.web?.uri ? [{ title: c.web.title ?? '', url: c.web.uri }] : []))
+        .slice(0, 3);
+      return { answer: plain(result.text), sources };
+    }
+    case 'open_in_app': {
+      const screen = String(args.screen) as 'map' | 'reports' | 'exit' | 'record';
+      const station = typeof args.station === 'string' ? args.station : '';
+      const exits = exitsOf(station);
+      const exit = exits.find((e) => e.exitLabel.toLowerCase().startsWith(String(args.exit_label ?? '').toLowerCase()) && args.exit_label) ?? exits[0];
+      if ((screen === 'exit' || screen === 'record') && !exit) return { error: 'Which station?' };
+      const label = { map: 'Open the map', reports: 'Open my reports', exit: `Open ${exit?.stationName} · ${exit?.exitLabel.split(' · ')[0]}`, record: `Record at ${exit?.stationName} · ${exit?.exitLabel.split(' · ')[0]}` }[screen];
+      actions.push({ type: 'open', screen, exitId: exit?.id, label });
+      return { shown_button: label };
+    }
+    case 'email_complaint': {
+      const snapshot = await db!.collection('reports').doc(String(args.report_id)).get();
+      if (!snapshot.exists || snapshot.get('uid') !== user.uid) return { error: 'No such report belongs to this user. Call list_my_reports first.' };
+      const report = toClient(snapshot.id, snapshot.data() as StoredReport, user.uid);
+      if (!(report.hazards ?? []).length) return { error: 'This report has no hazards to complain about.' };
+      const authority: Authority = args.authority === 'Maha Metro' ? 'Maha Metro' : 'PMC';
+      const language = LANGUAGE_NAMES[String(args.language)] ? String(args.language) : 'en';
+      const draft = await draftComplaint(report, language, AUTHORITIES[authority].full);
+      const recorded = new Date(report.recordedAt ?? report.createdAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' });
+      actions.push({ type: 'email', reportId: report.id, authority, to: AUTHORITIES[authority].email, subject: draft.subject, body: complaintBody(report, draft, authority, recorded), language });
+      return { drafted: true, to: AUTHORITIES[authority].email, subject: draft.subject, waiting_for_user_to_tap_send: true };
+    }
+    default:
+      return { error: `Unknown tool ${name}` };
+  }
+}
+
+app.post('/api/agent', requireUser, rateLimit, route(async (request, response) => {
+  if (!genAI || !db) return respondError(response, 503, 'AI_NOT_CONFIGURED', 'The agent is not available right now.');
+  const user = userOf(request);
+  const body = request.body ?? {};
+  const history = (Array.isArray(body.history) ? body.history : [])
+    .filter((m: { role?: unknown; text?: unknown }) => (m.role === 'user' || m.role === 'model') && typeof m.text === 'string')
+    .slice(-12)
+    .map((m: { role: 'user' | 'model'; text: string }) => ({ role: m.role, parts: [{ text: m.text.slice(0, 2000) }] }));
+  const lat = Number(body.location?.lat);
+  const lng = Number(body.location?.lng);
+  const where = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+
+  // Voice: Gemini transcribes the clip first, so the transcript can be shown and kept in history.
+  let text = typeof body.text === 'string' ? body.text.trim().slice(0, 2000) : '';
+  const audio = body.audio;
+  if (!text && audio && typeof audio.data === 'string' && /^audio\/[\w.+-]+$/.test(audio.mimeType ?? '') && audio.data.length < 1_400_000) {
+    const heard = await generate({
+      model: geminiModel,
+      contents: [{ role: 'user', parts: [{ inlineData: { mimeType: audio.mimeType, data: audio.data } }, { text: 'Transcribe this voice message exactly, in its original language and script (English, Marathi or Hindi). Reply with the transcript only. If there is no speech, reply with an empty string.' }] }],
+      config: { temperature: 0 },
+    });
+    text = (heard.text ?? '').trim().slice(0, 2000);
+  }
+  if (!text) return respondError(response, 400, 'NOTHING_HEARD', 'I didn’t catch that. Try again, or type your question.');
+
+  const contents: Content[] = [...history, { role: 'user', parts: [{ text }] }];
+  const actions: AgentAction[] = [];
+  const steps: string[] = [];
+  for (let step = 0; step < AGENT_STEPS; step += 1) {
+    const result = await generate({
+      model: geminiModel,
+      contents,
+      config: { systemInstruction: agentInstruction(user, where), tools: [{ functionDeclarations: AGENT_TOOLS as FunctionDeclaration[] }], temperature: 0.3 },
+    });
+    const calls = result.functionCalls ?? [];
+    if (!calls.length) {
+      return response.json({ heard: text, reply: plain(result.text).trim() || 'Done.', actions, steps });
+    }
+    contents.push(result.candidates![0].content!);
+    const parts = await Promise.all(calls.map(async (call) => {
+      steps.push(call.name ?? '');
+      const output = await runAgentTool(call.name ?? '', (call.args ?? {}) as Record<string, unknown>, user, where, actions).catch((error: unknown) => {
+        console.error(`Agent tool ${call.name} failed.`, error);
+        return { error: 'The tool failed. Tell the user to try again.' };
+      });
+      return { functionResponse: { id: call.id, name: call.name, response: output } };
+    }));
+    contents.push({ role: 'user', parts });
+  }
+  response.json({ heard: text, reply: 'That took more steps than I can handle at once. Could you ask one thing at a time?', actions, steps });
+}));
 
 const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => {
   if (error?.type === 'entity.too.large') {

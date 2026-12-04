@@ -14,7 +14,7 @@ export function GoogleSpark({ size = 32 }: { size?: number }) {
   );
 }
 
-/** Gemini sparkle — used only where AI did the work. */
+/** Gemini sparkle: used only where AI did the work. */
 export function GeminiSpark({ size = 18, white = false, className }: { size?: number; white?: boolean; className?: string }) {
   const id = useId();
   return (
@@ -52,6 +52,19 @@ export const FlipIcon = () => <Stroke><path d="M4 12a8 8 0 0 1 14-5.3L20 9M20 4v
 export const SearchIcon = () => <Stroke size={20}><circle cx="11" cy="11" r="7" /><path d="M20 20l-4-4" /></Stroke>;
 export const LocateIcon = () => <Stroke><circle cx="12" cy="12" r="4" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" /></Stroke>;
 export const ShareIcon = () => <Stroke><circle cx="18" cy="5" r="3" /><circle cx="6" cy="12" r="3" /><circle cx="18" cy="19" r="3" /><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4" /></Stroke>;
+export const CheckIcon = ({ size = 16 }: { size?: number }) => <Stroke size={size} width={2.6}><path d="M5 12.5l4.5 4.5L19 7.5" /></Stroke>;
+export const PinIcon = ({ size = 14 }: { size?: number }) => <Stroke size={size} width={2.4}><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z" /><circle cx="12" cy="9.5" r="2.5" /></Stroke>;
+export const SpeakerIcon = ({ on }: { on: boolean }) => <Stroke size={18}><path d="M4 9v6h4l5 4V5L8 9z" />{on ? <path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" /> : <path d="M17 9l5 6M22 9l-5 6" />}</Stroke>;
+export const ArrowIcon = ({ size = 16 }: { size?: number }) => <Stroke size={size} width={2.4}><path d="M5 12h14M13 6l6 6-6 6" /></Stroke>;
+
+/** Card tints taken from the Gemini gradient stops (blue, violet, rose, cyan), with the matching strong ink. */
+export const GEMINI_TINTS = [
+  { bg: '#E8F0FE', ink: '#4285F4' },
+  { bg: '#F1EAFB', ink: '#9B72CB' },
+  { bg: '#FCE9EC', ink: '#D96570' },
+  { bg: '#E1F3FC', ink: '#1BA1E3' },
+] as const;
+
 export const CopyIcon = () => <Stroke size={20}><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></Stroke>;
 
 /** Design-system score tones: Good 70–100, Fair 40–69, Poor 0–39. */

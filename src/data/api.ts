@@ -3,6 +3,7 @@ import {
   GoogleAuthProvider,
   getAuth,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
   signInWithRedirect,
   signOut as firebaseSignOut,
@@ -11,6 +12,7 @@ import {
 } from 'firebase/auth';
 import { useEffect, useState } from 'react';
 import { validateAnalysisResult, type AnalysisResult } from './analysis';
+import type { ComplaintDraft } from './complaint';
 import type { AuditReportItem } from './stations';
 
 export interface RuntimeConfig {
@@ -104,9 +106,9 @@ export async function signOut(): Promise<void> {
 }
 
 /** JSON request to our API with the signed-in user's ID token. */
-export async function api<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const user = (await firebaseAuth())?.currentUser;
-  const response = await fetch(url, {
+  return fetch(url, {
     method,
     headers: {
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -115,6 +117,17 @@ export async function api<T>(method: string, url: string, body?: unknown, signal
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
+}
+
+/** Raw streamed response (used for Gemini's voice). Throws on HTTP errors. */
+export async function apiStream(url: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+  const response = await request('POST', url, body, signal);
+  if (!response.ok || !response.body) throw new Error('Voice is not available right now.');
+  return response;
+}
+
+export async function api<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await request(method, url, body, signal);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data?.error?.message ?? 'The request could not be completed.');
   return data as T;
@@ -148,11 +161,7 @@ export async function analyseWithGemini(
   return validateAnalysisResult(analysis, Math.ceil(durationSeconds));
 }
 
-export interface ComplaintDraft {
-  subject: string;
-  impact: string;
-  action: string;
-}
+export type { ComplaintDraft };
 
 export async function draftComplaintWithGemini(
   report: AuditReportItem,
@@ -172,4 +181,73 @@ export async function draftComplaintWithGemini(
     },
   });
   return complaint;
+}
+
+/* ───────────── Ask Stroll agent ───────────── */
+
+export type AgentAction =
+  | { type: 'open'; screen: 'map' | 'reports' | 'exit' | 'record'; exitId?: string; label: string }
+  | { type: 'email'; reportId: string; authority: 'PMC' | 'Maha Metro'; to: string; subject: string; body: string; language: string };
+
+export interface AgentTurn {
+  heard: string;
+  reply: string;
+  actions: AgentAction[];
+  steps: string[];
+}
+
+export function askAgent(input: {
+  text?: string;
+  audio?: { data: string; mimeType: string };
+  history: Array<{ role: 'user' | 'model'; text: string }>;
+  location: { lat: number; lng: number } | null;
+}): Promise<AgentTurn> {
+  return api<AgentTurn>('POST', '/api/agent', input);
+}
+
+/* ───────────── Send from the user's own Gmail ─────────────
+ * Asks once for the gmail.send scope (send only: Stroll can't read mail), keeps the
+ * short-lived token in memory, and calls the Gmail API straight from the browser. */
+let gmailToken: { value: string; expires: number } | null = null;
+
+async function gmailAccessToken(): Promise<string> {
+  if (gmailToken && gmailToken.expires > Date.now()) return gmailToken.value;
+  const user = (await firebaseAuth())?.currentUser;
+  if (!user) throw new Error('Please sign in again.');
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/gmail.send');
+  provider.setCustomParameters({ login_hint: user.email ?? '' });
+  const result = await reauthenticateWithPopup(user, provider);
+  const token = GoogleAuthProvider.credentialFromResult(result)?.accessToken;
+  if (!token) throw new Error('Gmail permission was not granted.');
+  gmailToken = { value: token, expires: Date.now() + 50 * 60 * 1000 };
+  return token;
+}
+
+const base64Utf8 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
+
+export async function sendWithGmail(to: string, subject: string, body: string): Promise<void> {
+  const token = await gmailAccessToken();
+  const mime = [
+    `To: ${to}`,
+    `Subject: =?UTF-8?B?${base64Utf8(subject)}?=`,
+    'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Utf8(body).replace(/.{76}/g, '$&\r\n'),
+  ].join('\r\n');
+  const raw = base64Utf8(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ raw }),
+  });
+  if (response.status === 401) gmailToken = null;
+  if (!response.ok) throw new Error('Gmail could not send the email. Please try again.');
+}
+
+/** See it fixed: Gemini's image model repaints a hazard frame as it would look after repair. */
+export function visualiseFix(image: string, hazard: { type: string; description: string }): Promise<{ image: string; notice: string }> {
+  return api('POST', '/api/visualise', { image, hazard });
 }

@@ -1,7 +1,7 @@
 import { AFFECTED_GROUPS } from '../data/analysis';
 import { relativeDay } from '../data/mobile';
 import { METRO_STATIONS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
-import { BackIcon, GeminiNote, tone } from './icons';
+import { BackIcon, GeminiNote, VideoIcon, tone } from './icons';
 
 interface ExitsTabProps {
   selectedStationId: string;
@@ -48,13 +48,11 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
   const auditLabel = /^exit /i.test(exitName) ? `Audit exit ${shortExit(exit.exitLabel)}` : `Audit ${exitName.toLowerCase()}`;
 
   return (
-    <main className="flex flex-col gap-3.5 px-5 pb-[calc(var(--sab)+178px)] pt-[calc(var(--sat)+2px)]">
-      <header className="flex items-center gap-2 pt-2">
+    <main className="flex flex-col gap-4 px-5 pb-[calc(var(--sab)+178px)] pt-[calc(var(--sat)+2px)]">
+      <header className="flex flex-col gap-2 pt-2">
         <button type="button" onClick={onBack} aria-label="Back" className="-ml-2 flex h-11 w-11 items-center justify-center rounded-full active:bg-white"><BackIcon /></button>
-        <div className="flex flex-col">
-          <h1 className="text-[22px] font-semibold leading-7 tracking-[-0.3px]">{exit.stationName}</h1>
-          <span className="text-[13px] text-muted">{(station?.lines.length ?? lines.size) > 1 ? 'Interchange station' : exit.line} · {siblings.length} exit{siblings.length === 1 ? '' : 's'}</span>
-        </div>
+        <span className="font-code text-[13px] text-muted">// {(station?.lines.length ?? lines.size) > 1 ? 'interchange station' : exit.line.toLowerCase()} · {siblings.length} exit{siblings.length === 1 ? '' : 's'}</span>
+        <h1 className="text-[40px] font-black leading-[1] tracking-[-1.5px]">{exit.stationName}</h1>
       </header>
 
       <div role="tablist" aria-label="Station exits" className="flex gap-1 rounded-3xl bg-hairline p-1">
@@ -76,31 +74,31 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
       </div>
 
       {!audited && (
-        <section className="flex flex-col gap-3 rounded-[28px] bg-white p-[18px]">
-          <span className="text-[12px] font-semibold uppercase tracking-[0.4px] text-muted">{exitName} score</span>
-          <span className="text-[28px] font-semibold leading-8">No audits yet</span>
+        <section className="card-ring gemini-wash flex flex-col gap-3 rounded-[32px] p-6">
+          <span className="font-code text-[13px] text-muted">// {exitName.toLowerCase()} score</span>
+          <span className="text-[30px] font-extrabold leading-[1.05] tracking-[-1px]">No audits yet.</span>
           <GeminiNote>Record a 30-second walk from this {exitName.toLowerCase()} and Gemini will score it for wheelchair users, elderly people, prams and low vision.</GeminiNote>
         </section>
       )}
 
       {audited && <>
-      <section className="flex flex-col gap-3 rounded-[28px] bg-white p-[18px]">
+      <section className="flex flex-col gap-3 rounded-[32px] p-5" style={{ background: t.bg }}>
+        <span className="font-code text-[13px] text-[#444746]">01 · {exitName.toLowerCase()} score</span>
         <div className="flex items-end justify-between">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-[12px] font-semibold uppercase tracking-[0.4px] text-muted">{exitName} score</span>
+          <div className="flex flex-col gap-1">
             <span className="flex items-baseline gap-1.5">
-              <span className="text-[48px] font-bold leading-none" style={{ color: scoreColor }}>{score}</span>
-              <span className="text-[15px] text-muted">/100 · {t.word}</span>
+              <span className="text-[80px] font-black leading-[.85] tracking-[-4px]" style={{ color: scoreColor }}>{score}</span>
+              <span className="text-[16px] font-semibold text-[#444746]">/100 · {t.word}</span>
             </span>
-            <span className="text-[13px] text-muted">{trend.length > 1 ? `${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)} over the last ${trend.length} audits` : `From 1 audit · ${relativeDay(latest?.recordedAt)}`}</span>
+            <span className="text-[13px] text-[#444746]">{trend.length > 1 ? `${delta >= 0 ? 'Up' : 'Down'} ${Math.abs(delta)} over the last ${trend.length} audits` : `From 1 audit · ${relativeDay(latest?.recordedAt)}`}</span>
           </div>
           {trend.length > 1 && <Sparkline points={trend} color={scoreColor} />}
         </div>
         <GeminiNote>{latest?.summary}</GeminiNote>
       </section>
 
-      <section className="flex flex-col gap-3 rounded-3xl bg-white px-[18px] py-4">
-        <h2 className="text-[16px] font-semibold">Who can use this exit</h2>
+      <section className="flex flex-col gap-3 rounded-[32px] bg-white p-5">
+        <span className="font-code text-[13px] text-muted">02 · who can use this exit</span>
         {groupScores.map((value, i) => (
           <div key={GROUPS[i]} className="flex items-center gap-2.5">
             <span className="w-[92px] text-[13px] text-muted">{GROUPS[i]}</span>
@@ -114,13 +112,13 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
 
       <div className="flex gap-2.5">
         {[
-          { value: stats.audits, label: 'audits', color: '#1F1F1F' },
+          { value: stats.audits, label: 'audits', color: '#4285F4' },
           { value: stats.open, label: 'open hazards', color: '#B3261E' },
           { value: stats.fixed, label: 'fixed', color: '#146C2E' },
         ].map((stat) => (
-          <div key={stat.label} className="flex flex-1 flex-col gap-0.5 rounded-[20px] bg-white px-3.5 py-3">
-            <span className="text-[22px] font-bold leading-7" style={{ color: stat.color }}>{stat.value}</span>
-            <span className="text-[12px] text-muted">{stat.label}</span>
+          <div key={stat.label} className="flex flex-1 flex-col gap-1 border-t-2 pt-2" style={{ borderColor: stat.color }}>
+            <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: stat.color }}>{stat.value}</span>
+            <span className="text-[13px] font-medium text-muted">{stat.label}</span>
           </div>
         ))}
       </div>
@@ -128,7 +126,7 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
       </>}
 
       <div className="fixed inset-x-0 bottom-[calc(max(var(--sab),14px)+68px)] z-30 flex gap-2.5 bg-gradient-to-t from-surface from-60% to-transparent px-5 pb-3 pt-6">
-        <button type="button" onClick={() => onAudit(exit.id)} className="h-[52px] flex-1 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">{auditLabel}</button>
+        <button type="button" onClick={() => onAudit(exit.id)} className="flex h-[52px] flex-1 items-center justify-center gap-2 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]"><VideoIcon size={18} /> {auditLabel}</button>
         <button type="button" onClick={() => onReport(exit.id)} className="h-[52px] rounded-full border border-outline bg-white px-[18px] text-[15px] font-semibold text-primary">Report</button>
       </div>
     </main>

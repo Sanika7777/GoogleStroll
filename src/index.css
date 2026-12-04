@@ -68,13 +68,35 @@
 .pb-safe { padding-bottom: var(--sab); }
 .bottom-bar { padding-bottom: max(var(--sab), 14px); }
 
-/* Gemini — gradient only for AI moments (design system rule) */
+/* Gemini: gradient only for AI moments (design system rule) */
 .gemini-action {
-  background: linear-gradient(90deg, #3186ff, #7b7ff6 60%, #b567d9);
+  background: linear-gradient(90deg, #4285f4, #9b72cb 70%, #d96570 130%);
   color: #fff;
 }
+/* Gemini's "Hello, name" greeting gradient. */
+.gemini-text {
+  background: linear-gradient(74deg, #4285f4 0%, #9b72cb 38%, #d96570 72%, #d96570 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+/* Soft Gemini aurora behind a white card: blue bottom-left, violet and rose top-right. */
+.gemini-wash {
+  background:
+    radial-gradient(90% 70% at 100% 0%, rgba(155, 114, 203, .16), rgba(155, 114, 203, 0) 70%),
+    radial-gradient(80% 70% at 0% 100%, rgba(66, 133, 244, .14), rgba(66, 133, 244, 0) 70%),
+    radial-gradient(60% 50% at 85% 100%, rgba(217, 101, 112, .10), rgba(217, 101, 112, 0) 70%),
+    #fff;
+}
+.card-ring { box-shadow: 0 0 0 1px #e9eef6, 0 12px 32px -20px rgba(31, 31, 31, .28); }
 .gemini-ring {
   background: conic-gradient(#3186ff, #969dff, #fc413d, #fbbc04, #34a853, #3186ff);
+}
+/* Gemini gradient hairline around AI entry points. */
+.gemini-border {
+  border: 2px solid transparent;
+  background: linear-gradient(#fff, #fff) padding-box, linear-gradient(90deg, #4285f4, #9b72cb 55%, #d96570) border-box;
+  box-shadow: 0 10px 30px -14px rgba(49, 134, 255, .45);
 }
 .gemini-glow {
   background: radial-gradient(closest-side, rgba(150, 157, 255, .35), rgba(49, 134, 255, .12) 60%, rgba(255, 255, 255, 0));
@@ -126,15 +148,10 @@
 .map-city .st-disc { width: 10px !important; height: 10px !important; }
 .map-city .st-m, .map-city .st-badge { display: none; }
 
-/* Landing: bobbing stickers and the two-way word strip. */
-@keyframes sticker-bob {
-  0%, 100% { transform: translateY(0) rotate(var(--r, 0deg)); }
-  50% { transform: translateY(-8px) rotate(calc(var(--r, 0deg) * -1)); }
-}
-.sticker-bob { animation: sticker-bob 3.4s ease-in-out infinite; }
+/* Landing: the two-way word strip. */
 @keyframes marquee { to { transform: translateX(-50%); } }
 .marquee { animation: marquee 26s linear infinite; }
 .marquee-rev { animation-direction: reverse; }
 @media (prefers-reduced-motion: reduce) {
-  .sticker-bob, .marquee { animation: none; }
+  .marquee { animation: none; }
 }

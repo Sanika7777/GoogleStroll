@@ -66,7 +66,7 @@ export function DeviceFrame() {
               allow="camera; microphone; geolocation; clipboard-write; web-share; fullscreen"
               className="h-full w-full border-0"
             />
-            {/* status bar — difference blend keeps it legible on light and dark screens */}
+            {/* status bar: difference blend keeps it legible on light and dark screens */}
             <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 flex h-[54px] items-center justify-between px-[46px] pt-[6px] text-white mix-blend-difference">
               <span className="w-[72px] text-center text-[17px] font-semibold tracking-[-0.2px]">{time}</span>
               <span className="flex items-center gap-[7px]">

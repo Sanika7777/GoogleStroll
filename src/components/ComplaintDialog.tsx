@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { draftComplaintWithGemini, useConfig, type ComplaintDraft } from '../data/api';
+import { draftComplaintWithGemini, sendWithGmail, useConfig, type ComplaintDraft } from '../data/api';
+import { AUTHORITIES, complaintBody, type Authority } from '../data/complaint';
 import { AFFECTED_GROUP_LABELS, type AffectedGroup } from '../data/analysis';
 import { PUNE_METRO_EXITS, type AuditReportItem } from '../data/stations';
 import { AutoText, BackIcon, CopyIcon, GeminiSpark, formatClip, formatWhen, severity } from './icons';
@@ -11,13 +12,9 @@ interface ComplaintDialogProps {
 }
 
 type Lang = 'en' | 'mr' | 'hi';
-type Recipient = 'PMC' | 'Maha Metro';
+type Recipient = Authority;
 
 const LANGS: Array<[Lang, string]> = [['en', 'English'], ['mr', 'मराठी'], ['hi', 'हिंदी']];
-const RECIPIENT_FULL: Record<Recipient, string> = {
-  PMC: 'The Commissioner, Pune Municipal Corporation',
-  'Maha Metro': 'The Managing Director, Maha Metro (Pune)',
-};
 
 function templateDraft(report: AuditReportItem, lang: Lang): ComplaintDraft {
   const hazards = report.hazards ?? [];
@@ -54,19 +51,20 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
   const [loading, setLoading] = useState(false);
   const [byGemini, setByGemini] = useState<Partial<Record<Lang, boolean>>>({});
   const [toast, setToast] = useState('');
+  const [sending, setSending] = useState(false);
   const draft = drafts[lang] ?? templateDraft(report, lang);
 
   useEffect(() => {
     if (!config?.ai || drafts[lang] || (report.hazards?.length ?? 0) === 0) return;
     let cancelled = false;
     setLoading(true);
-    draftComplaintWithGemini(report, lang, RECIPIENT_FULL[recipient])
+    draftComplaintWithGemini(report, lang, AUTHORITIES[recipient].full)
       .then((result) => {
         if (cancelled) return;
         setDrafts((d) => ({ ...d, [lang]: result }));
         setByGemini((g) => ({ ...g, [lang]: true }));
       })
-      .catch(() => !cancelled && setToast('Gemini is busy — showing an editable template.'))
+      .catch(() => !cancelled && setToast('Gemini is busy. Showing an editable template.'))
       .finally(() => !cancelled && setLoading(false));
     return () => {
       cancelled = true;
@@ -88,24 +86,7 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
   const recordedText = Number.isNaN(recorded.getTime()) ? report.createdAt : formatWhen(recorded, true);
   const geminiLabel = byGemini[lang] ? 'WRITTEN BY GEMINI · TAP TO EDIT' : 'TAP TO EDIT';
 
-  function plainText() {
-    const rows = (report.hazards ?? []).map((h, i) => `${i + 1}. ${h.type} — severity ${h.severity}/5, clip ${formatClip(h.timestamp_sec)}\n   ${h.description}`);
-    return [
-      `To: ${RECIPIENT_FULL[recipient]}`,
-      '',
-      `Location: ${report.stationName}, ${report.exitLabel}${lat && lng ? ` (${lat.toFixed(4)}, ${lng.toFixed(4)})` : ''}`,
-      `Recorded: ${recordedText}`,
-      '',
-      'Hazards:',
-      ...(rows.length ? rows : ['None recorded.']),
-      '',
-      `Impact: ${draft.impact}`,
-      '',
-      `Requested action: ${draft.action}`,
-      '',
-      'Submitted via Stroll (community walkability audit).',
-    ].join('\n');
-  }
+  const plainText = () => complaintBody(report, draft, recipient, recordedText);
 
   async function copy() {
     try {
@@ -116,14 +97,29 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
     }
   }
 
-  function sendViaGmail() {
+  function openMailApp() {
     const touch = window.matchMedia('(pointer: coarse)').matches;
+    const to = AUTHORITIES[recipient].email;
     // Phones: mailto opens the Gmail app (or default mail app). Desktop: Gmail web compose.
     const url = touch
-      ? `mailto:?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`
-      : `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`;
+      ? `mailto:${to}?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`
+      : `https://mail.google.com/mail/?view=cm&fs=1&to=${to}&su=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`;
     onSent();
     window.open(url, touch ? '_self' : '_blank', 'noopener');
+  }
+
+  // Sends straight from the user's own Gmail (they grant send-only access once).
+  async function sendNow() {
+    setSending(true);
+    try {
+      await sendWithGmail(AUTHORITIES[recipient].email, draft.subject, plainText());
+      onSent();
+      setToast(`Sent to ${recipient} from your Gmail`);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : 'Could not send. Try “Mail app”.');
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
@@ -162,7 +158,8 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
         <article id="complaint-print-root" lang={lang} className="flex flex-col gap-2.5 rounded-[20px] bg-white p-[18px] shadow-[0_1px_3px_rgba(31,31,31,.1)]">
           <div className="flex flex-col gap-0.5">
             <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">TO</span>
-            <span className="text-[13px]">{RECIPIENT_FULL[recipient]}</span>
+            <span className="text-[13px]">{AUTHORITIES[recipient].full}</span>
+            <span className="font-code text-[12px] text-muted">{AUTHORITIES[recipient].email} · {AUTHORITIES[recipient].phone}</span>
           </div>
           <div className="flex flex-col gap-0.5">
             <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">SUBJECT</span>
@@ -173,7 +170,7 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
           <div className="flex gap-4">
             <div className="flex flex-1 flex-col gap-0.5">
               <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">LOCATION</span>
-              <span className="font-code text-[12px]">{lat && lng ? `${lat.toFixed(4)}, ${lng.toFixed(4)}` : '—'}</span>
+              <span className="font-code text-[12px]">{lat && lng ? `${lat.toFixed(4)}, ${lng.toFixed(4)}` : 'Not recorded'}</span>
             </div>
             <div className="flex flex-1 flex-col gap-0.5">
               <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">RECORDED</span>
@@ -207,14 +204,17 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
             </div>
           ))}
         </article>
-        <p className="no-print px-1 text-[11px] leading-4 text-muted">Nothing is sent until you press Send. Attach your clip from the gallery if the authority asks for evidence.</p>
+        <p className="no-print px-1 text-[11px] leading-4 text-muted">Nothing is sent until you tap Send now. It goes from your own Gmail (Stroll asks once for send-only access and can’t read your mail).</p>
       </div>
 
       {toast && <p role="status" className="no-print fixed inset-x-0 bottom-[calc(max(var(--sab),14px)+84px)] z-10 mx-auto w-max max-w-[90%] rounded-full bg-ink px-4 py-2.5 text-[13px] text-white">{toast}</p>}
 
       <div className="no-print fixed inset-x-0 bottom-0 flex gap-2.5 border-t border-hairline bg-white px-5 pt-3.5 bottom-bar">
-        <button type="button" onClick={() => window.print()} className="h-[52px] rounded-full border border-outline px-[18px] text-[15px] font-semibold text-primary">Export PDF</button>
-        <button type="button" onClick={sendViaGmail} className="h-[52px] flex-1 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">Send via Gmail</button>
+        <button type="button" onClick={() => window.print()} className="h-[52px] rounded-full border border-outline px-4 text-[14px] font-semibold text-primary">PDF</button>
+        <button type="button" onClick={openMailApp} className="h-[52px] rounded-full border border-outline px-4 text-[14px] font-semibold text-primary">Mail app</button>
+        <button type="button" onClick={() => void sendNow()} disabled={sending} className="gemini-action flex h-[52px] flex-1 items-center justify-center gap-2 rounded-full text-[15px] font-semibold disabled:opacity-60">
+          <GeminiSpark size={16} white /> {sending ? 'Sending…' : 'Send now'}
+        </button>
       </div>
     </div>
   );

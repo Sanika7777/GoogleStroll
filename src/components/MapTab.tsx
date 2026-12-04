@@ -3,7 +3,7 @@ import { useConfig } from '../data/api';
 import type { AffectedGroup } from '../data/analysis';
 import { relativeDay } from '../data/mobile';
 import { METRO_LINES, METRO_STATIONS, type AuditReportItem, type MappedHazard, type MetroStation, type MetroStationExit } from '../data/stations';
-import { GeminiNote, GeminiSpark, LocateIcon, SearchIcon, formatClip, severity } from './icons';
+import { ArrowIcon, CheckIcon, GeminiNote, GeminiSpark, LocateIcon, SearchIcon, formatClip, severity } from './icons';
 
 interface MapTabProps {
   stations: MetroStationExit[];
@@ -52,7 +52,7 @@ function pinHtml(h: MappedHazard, selected: boolean, dim: boolean) {
   const size = selected ? 40 : 30;
   const fill = h.isFixed ? '#9AA0A6' : sev.pin;
   const ink = !h.isFixed && h.severity === 3 ? '#1F1F1F' : '#FFFFFF';
-  const label = h.isFixed ? '✓' : selected ? String(h.severity) : '';
+  const label = h.isFixed ? '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="display:block"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>' : selected ? String(h.severity) : '';
   return `<div class="hz" style="width:${size}px;height:${size}px;opacity:${dim ? 0.25 : 1};transition:opacity .2s;cursor:pointer">
     <div style="width:100%;height:100%;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${fill};border:3px solid #fff;box-sizing:border-box;box-shadow:0 2px 6px rgba(31,31,31,.3);display:flex;align-items:center;justify-content:center">
       <span style="transform:rotate(45deg);font:700 ${selected ? 14 : 11}px 'Google Sans Flex',sans-serif;color:${ink}">${label}</span>
@@ -158,7 +158,7 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
     };
   }, [config]);
 
-  /* every metro station — fixed markers, same for every user */
+  /* every metro station: fixed markers, same for every user */
   useEffect(() => {
     const map = mapRef.current;
     if (mapsState !== 'ready' || !map) return;
@@ -304,12 +304,12 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
                 type="button"
                 disabled={selected.isFixed || voted.includes(selected.id)}
                 onClick={() => { onConfirmHazard(selected.id); setVoted((v) => [...v, selected.id]); }}
-                className="h-10 rounded-full bg-[#C4EED0] px-4 text-[14px] font-semibold text-[#0D3D1F] disabled:opacity-60"
+                className="flex h-10 items-center gap-1 rounded-full bg-[#C4EED0] px-4 text-[14px] font-semibold text-[#0D3D1F] disabled:opacity-60"
               >
-                {voted.includes(selected.id) ? '✓ ' : ''}Still broken ({selected.confirmations})
+                {voted.includes(selected.id) && <CheckIcon size={15} />}Still broken ({selected.confirmations})
               </button>
               <button type="button" disabled={selected.isFixed} onClick={() => onMarkFixed(selected.id)} className="h-10 rounded-full border border-outline bg-white px-4 text-[14px] font-semibold disabled:opacity-60">It&rsquo;s fixed</button>
-              <button type="button" onClick={() => onOpenExit(selected.stationId)} className="flex h-10 items-center px-3 text-[14px] font-semibold text-primary">Exit →</button>
+              <button type="button" onClick={() => onOpenExit(selected.stationId)} className="flex h-10 items-center gap-1 px-3 text-[14px] font-semibold text-primary">Exit <ArrowIcon size={15} /></button>
             </div>
           </section>
         )}

@@ -2,6 +2,8 @@
 
 **Record a 30-second walk outside a Pune Metro exit. Gemini watches the clip, spots footpath hazards, scores walkability, and drafts the civic complaint in English, मराठी or हिंदी.**
 
+**Live:** https://stroll-ywhngz2jhq-el.a.run.app (open on a phone, or on a laptop to see it in a phone frame)
+
 A phone-first web app for iPhone and Android, deployed as one Cloud Run service. On a laptop it opens inside an iPhone Pro Max frame so the demo looks the way it does on a phone.
 
 ## What it does
@@ -18,8 +20,24 @@ A phone-first web app for iPhone and Android, deployed as one Cloud Run service.
 | Complaint | Gemini drafts subject, impact and requested action per language; tap to edit; Export PDF or Send via Gmail |
 | My reports | Your saved reports and Guardian level; Posted → Sent → In progress → Fixed (fixed when you or two neighbours say so) |
 | Profile | Sign out, delete account and all reports |
+| See it fixed | On any hazard, Gemini's image model repaints that frame of your clip as the footpath would look after a proper repair (level paving, kerb ramp, tactile strip). Shown side by side and labelled as an AI illustration |
+| Ask Stroll | Gemini agent, voice or text in English/मराठी/हिंदी. Tools: nearest exits, live station status, your reports, Google Search, open a screen, draft + email a complaint (sent from the user's Gmail only when they tap Send) |
 
 Installable to the home screen (web manifest + Apple touch icon). Camera, microphone and location are requested only when used.
+
+## How Stroll uses Gemini
+
+Five separate Gemini jobs, all on Vertex AI in the project's own Google Cloud account:
+
+| Job | Model | Input | Output |
+| --- | --- | --- | --- |
+| Video audit | `gemini-3.5-flash` | The whole 30 s clip, read straight from `gs://` | JSON hazards (type, severity 1-5, second in clip, who it blocks), score out of 100, summary. Strict JSON schema, rejects clips that are not a footpath |
+| Complaint writer | `gemini-3.5-flash` | Only the hazards the user kept after review | Subject, impact, requested repair with a 30-day timeline, in English, Marathi or Hindi. Told not to invent laws, numbers or measurements |
+| See it fixed | `gemini-2.5-flash-image` | One frame of the clip + the hazard | A photoreal "after" picture of the repaired footpath |
+| Ask Stroll agent | `gemini-3.5-flash` + function calling | Voice (transcribed by Gemini) or text | Up to 6 tool calls: nearest exits, live station data from Firestore, the user's reports, Google Search grounding, in-app shortcuts, a drafted complaint email |
+| Voice transcription | `gemini-3.5-flash` | The agent's voice note | Transcript in the original script |
+
+A person stays in the loop at every step: findings are editable before posting, and nothing is emailed until the user taps Send.
 
 ## Architecture
 
@@ -41,8 +59,8 @@ flowchart LR
 
 - **Why signed uploads:** Cloud Run caps request bodies at 32 MB; phone clips go direct to Cloud Storage (limit 100 MB, 30 s).
 - **Why Vertex AI:** the Cloud Run service account authenticates automatically, so there is no Gemini API key to leak, and usage bills to the project's credits.
-- **Demo mode:** with no `GOOGLE_CLOUD_PROJECT`, the app runs end-to-end with clearly labelled sample findings. With no Maps key, it shows an offline map with the same pins.
-- Sample reports and exit scorecards are illustrative. Station coordinates are approximate.
+- **Without keys:** sign-in needs `FIREBASE_API_KEY`; without it the landing page loads and says sign-in is being set up. Without `VIDEO_BUCKET` the camera works and analysis returns clearly labelled sample findings. Without a Maps key the map falls back to an offline view with the same pins.
+- Every report in the app is a real user audit; there is no seeded data. Station coordinates come from OpenStreetMap and are approximate.
 
 ## Deploy to Cloud Run (auto-updates from GitHub)
 
@@ -89,7 +107,7 @@ Node `^20.19` or `>=22.12`.
 
 ```bash
 npm install
-npm run dev          # app on http://localhost:3000 (demo mode)
+npm run dev          # app on http://localhost:3000
 ```
 
 On a laptop the app appears inside the phone frame. Add `?bare` to the URL to see it full-width.

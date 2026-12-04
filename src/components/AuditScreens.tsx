@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
+import { visualiseFix } from '../data/api';
 import { AFFECTED_GROUPS, type AffectedGroup, type AnalysisResult, type HazardFinding } from '../data/analysis';
-import { AutoText, BackIcon, GeminiSpark, ShareIcon, formatClip, formatWhen, severity, tone } from './icons';
+import { AutoText, BackIcon, CheckIcon, GeminiSpark, ShareIcon, formatClip, formatWhen, severity, tone } from './icons';
 import { ScoreRing } from './ScoreRing';
 
 export const ANALYSIS_STAGES = [
   'Checking this is a footpath video',
   'Spotting hazards frame by frame',
   'Rating severity and who is affected',
-  'Scoring walkability 0–100',
+  'Scoring walkability out of 100',
 ];
 
 const GROUP_SHORT: Record<AffectedGroup, string> = {
@@ -22,7 +23,7 @@ function affectsText(groups: AffectedGroup[]) {
   return groups.length ? groups.map((g) => GROUP_SHORT[g]).join(' · ') : 'Not specified';
 }
 
-/* ───────────────────────── Analysing ───────────────────────── */
+/* Analysing */
 
 interface AnalysingProps {
   title: string;
@@ -94,7 +95,7 @@ export function AnalysingScreen({ title, previewUrl, durationSeconds, stage, haz
                   aria-hidden="true"
                   className={`flex h-6 w-6 items-center justify-center rounded-full text-[13px] font-bold text-white ${done ? 'bg-[#34A853]' : now ? 'animate-spin-fast border-[3px] border-[#969DFF] border-t-[#3186FF]' : 'border-2 border-outline'}`}
                 >
-                  {done && '✓'}
+                  {done && <CheckIcon size={14} />}
                 </span>
                 <span className={`text-[15px] ${done ? 'text-ink' : now ? 'font-semibold text-primary' : 'text-[#757775]'}`}>{label}</span>
               </li>
@@ -125,7 +126,7 @@ export function AnalysingScreen({ title, previewUrl, durationSeconds, stage, haz
   );
 }
 
-/* ───────────────────────── Results ───────────────────────── */
+/* Results */
 
 function useThumbnails(url: string | null, times: number[]) {
   const [thumbs, setThumbs] = useState<Record<number, string>>({});
@@ -179,6 +180,70 @@ function useThumbnails(url: string | null, times: number[]) {
   return thumbs;
 }
 
+/** One frame of the clip as base64 JPEG (no data: prefix), longest side 768 px. */
+function grabFrame(url: string, t: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement('video');
+    video.muted = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    const fail = () => reject(new Error('Could not read that moment of the clip.'));
+    video.onerror = fail;
+    video.onloadeddata = () => { video.currentTime = Math.max(0.05, t); };
+    video.onseeked = () => {
+      const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx || !canvas.width) return fail();
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', 0.85).split(',')[1]);
+      video.removeAttribute('src');
+      video.load();
+    };
+    video.src = url;
+  });
+}
+
+type Fix = { state: 'loading' } | { state: 'done'; before: string; after: string } | { state: 'error'; message: string };
+
+function SeeItFixed({ fix, onStart }: { fix?: Fix; onStart: () => void }) {
+  if (!fix || fix.state === 'error') {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <button type="button" onClick={onStart} className="gemini-action flex h-10 items-center justify-center gap-2 rounded-full px-4 text-[13px] font-semibold">
+          <GeminiSpark size={14} white /> See it fixed
+        </button>
+        {fix?.state === 'error' && <p role="alert" className="text-[12px] text-[#B3261E]">{fix.message}</p>}
+      </div>
+    );
+  }
+  if (fix.state === 'loading') {
+    return (
+      <div className="flex flex-col gap-2">
+        <div className="shimmer aspect-[4/3] w-full rounded-2xl" />
+        <p className="flex items-center gap-1.5 text-[12px] text-muted"><GeminiSpark size={13} className="animate-pulse" /> Gemini is drawing the repaired footpath. About 20 seconds.</p>
+      </div>
+    );
+  }
+  return (
+    <figure className="flex flex-col gap-2">
+      <div className="grid grid-cols-2 gap-1.5">
+        {([['Now', `data:image/jpeg;base64,${fix.before}`], ['Fixed', fix.after]] as const).map(([label, src]) => (
+          <div key={label} className="relative overflow-hidden rounded-2xl bg-[#3B3E42]">
+            <img src={src} alt={label === 'Now' ? 'The hazard in your clip' : 'Gemini illustration of the repaired footpath'} className="aspect-square w-full object-cover" />
+            <span className={`absolute left-1.5 top-1.5 flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${label === 'Now' ? 'bg-black/60 text-white' : 'gemini-action'}`}>
+              {label === 'Fixed' && <GeminiSpark size={10} white />}{label}
+            </span>
+          </div>
+        ))}
+      </div>
+      <figcaption className="text-[11px] leading-4 text-muted">AI illustration of a possible repair, drawn by Gemini from your clip. Not a real photo.</figcaption>
+    </figure>
+  );
+}
+
 interface ResultProps {
   analysis: AnalysisResult;
   title: string;
@@ -197,6 +262,7 @@ interface ResultProps {
 export function ResultScreen({ analysis, title, previewUrl, durationSeconds, recordedAt, demo, saving, error, onChange, onBack, onPostToMap, onGenerateComplaint }: ResultProps) {
   const [open, setOpen] = useState(0);
   const [editing, setEditing] = useState<number | null>(null);
+  const [fixes, setFixes] = useState<Record<string, Fix>>({});
   const thumbs = useThumbnails(previewUrl, analysis.hazards.map((h) => h.timestamp_sec));
   const t = tone(analysis.walkability_score);
   const when = formatWhen(recordedAt);
@@ -208,6 +274,20 @@ export function ResultScreen({ analysis, title, previewUrl, durationSeconds, rec
     setOpen(-1);
     setEditing(null);
   };
+
+  // Keyed by hazard type + time so edits or deletions never show another hazard's picture.
+  const fixKey = (h: HazardFinding) => `${h.type}@${h.timestamp_sec}`;
+  async function seeItFixed(h: HazardFinding) {
+    const key = fixKey(h);
+    setFixes((f) => ({ ...f, [key]: { state: 'loading' } }));
+    try {
+      const before = await grabFrame(previewUrl!, h.timestamp_sec);
+      const { image } = await visualiseFix(before, { type: h.type, description: h.description });
+      setFixes((f) => ({ ...f, [key]: { state: 'done', before, after: image } }));
+    } catch (e) {
+      setFixes((f) => ({ ...f, [key]: { state: 'error', message: e instanceof Error ? e.message : 'Gemini could not draw this one.' } }));
+    }
+  }
 
   async function share() {
     const text = `${title}: walkability ${analysis.walkability_score}/100 (${t.word}). ${analysis.summary}`;
@@ -270,6 +350,7 @@ export function ResultScreen({ analysis, title, previewUrl, durationSeconds, rec
                 {isOpen && editing !== i && (
                   <div className="animate-sheet flex flex-col gap-2">
                     <p className="px-1 text-[13px] leading-[1.45] text-muted">{h.description}</p>
+                    {!demo && previewUrl && <SeeItFixed fix={fixes[fixKey(h)]} onStart={() => void seeItFixed(h)} />}
                     <div className="flex gap-2">
                       <button type="button" onClick={() => setEditing(i)} className="h-9 rounded-full border border-outline px-3.5 text-[13px] font-semibold text-primary">Edit</button>
                       <button type="button" onClick={() => remove(i)} className="h-9 rounded-full border border-outline px-3.5 text-[13px] font-semibold text-[#B3261E]">Not a hazard</button>
@@ -297,8 +378,8 @@ export function ResultScreen({ analysis, title, previewUrl, durationSeconds, rec
                       {AFFECTED_GROUPS.map((g) => {
                         const on = h.affects.includes(g);
                         return (
-                          <button key={g} type="button" aria-pressed={on} onClick={() => patch(i, { affects: on ? h.affects.filter((x) => x !== g) : [...h.affects, g] })} className={`h-9 rounded-full border px-3 text-[13px] font-medium ${on ? 'border-selected bg-selected text-[#001D35]' : 'border-outline text-muted'}`}>
-                            {on && '✓ '}{GROUP_SHORT[g]}
+                          <button key={g} type="button" aria-pressed={on} onClick={() => patch(i, { affects: on ? h.affects.filter((x) => x !== g) : [...h.affects, g] })} className={`flex h-9 items-center gap-1 rounded-full border px-3 text-[13px] font-medium ${on ? 'border-selected bg-selected text-[#001D35]' : 'border-outline text-muted'}`}>
+                            {on && <CheckIcon size={14} />}{GROUP_SHORT[g]}
                           </button>
                         );
                       })}

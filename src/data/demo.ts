@@ -42,7 +42,7 @@ export function createMockAnalysis(durationSeconds: number): AnalysisResult {
   return {
     is_footpath_video: true,
     walkability_score: 68,
-    summary: 'Sample findings — uneven paving and a narrowed section near the exit. Wheelchair and pram users may need to step off the footpath.',
+    summary: 'Sample findings: uneven paving and a narrowed section near the exit. Wheelchair and pram users may need to step off the footpath.',
     hazards: [
       { type: 'Uneven paving', severity: 3, timestamp_sec: at(6), description: 'A change in paving level interrupts a smooth, step-free route.', affects: ['wheelchair', 'elderly', 'pram', 'visually_impaired'] },
       { type: 'Narrow clear width', severity: 2, timestamp_sec: at(14), description: 'Street furniture reduces the usable width of the footpath.', affects: ['wheelchair', 'pram'] },

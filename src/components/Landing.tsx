@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { signInWithGoogle } from '../data/api';
+import { AUTHORITIES } from '../data/complaint';
 import { METRO_STATIONS } from '../data/stations';
-import { GeminiSpark, GoogleSpark, formatClip, severity } from './icons';
+import { GEMINI_TINTS, GeminiSpark, GoogleSpark, formatClip, severity } from './icons';
 import { ScoreRing } from './ScoreRing';
 
-/* ───────────── dotted pixel illustrations ───────────── */
+/* dotted pixel illustrations */
 
 // '#' = filled cell. Each cell renders as a 2×2 cluster of tiny squares with a few
 // deterministic gaps, which gives the dithered "printed" look.
@@ -84,53 +85,7 @@ function DotArt({ art, color, height = 120 }: { art: string[]; color: string; he
   );
 }
 
-/* ───────────── draggable emoji stickers ───────────── */
-
-function Sticker({ emoji, left, top, delay, tilt, label }: { emoji: string; left: string; top: string; delay: number; tilt: number; label: string }) {
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const start = useRef({ px: 0, py: 0, x: 0, y: 0 });
-
-  function down(event: ReactPointerEvent<HTMLSpanElement>) {
-    event.currentTarget.setPointerCapture(event.pointerId);
-    start.current = { px: event.clientX, py: event.clientY, x: offset.x, y: offset.y };
-    setDragging(true);
-  }
-  function move(event: ReactPointerEvent<HTMLSpanElement>) {
-    if (!dragging) return;
-    setOffset({ x: start.current.x + event.clientX - start.current.px, y: start.current.y + event.clientY - start.current.py });
-  }
-
-  return (
-    <span
-      role="img"
-      aria-label={label}
-      onPointerDown={down}
-      onPointerMove={move}
-      onPointerUp={() => setDragging(false)}
-      onPointerCancel={() => setDragging(false)}
-      className="absolute cursor-grab touch-none select-none active:cursor-grabbing"
-      style={{ left, top, transform: `translate(${offset.x}px, ${offset.y}px) scale(${dragging ? 1.25 : 1})`, transition: dragging ? 'none' : 'transform .25s cubic-bezier(.2,0,0,1)', zIndex: dragging ? 10 : 1 }}
-    >
-      <span className={`sticker-bob flex h-[60px] w-[60px] items-center justify-center rounded-[20px] bg-white text-[32px] shadow-[0_6px_16px_rgba(31,31,31,.14)] ${dragging ? '[animation-play-state:paused]' : ''}`} style={{ animationDelay: `${delay}s`, ['--r' as string]: `${tilt}deg` }}>
-        {emoji}
-      </span>
-    </span>
-  );
-}
-
-const STICKERS = [
-  { emoji: '🦽', label: 'Wheelchair', left: '7%', top: '12%', tilt: -8 },
-  { emoji: '🧓', label: 'Elderly person', left: '40%', top: '7%', tilt: 6 },
-  { emoji: '👶', label: 'Baby in a pram', left: '73%', top: '14%', tilt: -4 },
-  { emoji: '🦯', label: 'White cane', left: '22%', top: '36%', tilt: 9 },
-  { emoji: '🚇', label: 'Metro', left: '57%', top: '33%', tilt: 5 },
-  { emoji: '🕳️', label: 'Pothole', left: '5%', top: '58%', tilt: -7 },
-  { emoji: '🛺', label: 'Auto-rickshaw', left: '40%', top: '57%', tilt: 4 },
-  { emoji: '🚧', label: 'Roadworks', left: '75%', top: '55%', tilt: -5 },
-];
-
-/* ───────────── numbers ───────────── */
+/* numbers */
 
 function useStats() {
   const [stats, setStats] = useState<{ audits: number; hazards: number; guardians: number } | null>(null);
@@ -155,16 +110,39 @@ function CountUp({ value }: { value: number | null }) {
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
   }, [value]);
-  return <>{value === null ? '–' : shown.toLocaleString('en-IN')}</>;
+  return <>{value === null ? '...' : shown.toLocaleString('en-IN')}</>;
 }
 
-/* ───────────── content ───────────── */
+/* content */
 
 const STEPS = [
-  { bg: '#C3ECF6', dot: '#4285F4', art: ART.camera, title: 'Walk 30 seconds', body: 'Stand at any Pune Metro exit and film the footpath ahead. GPS picks the exit for you.' },
-  { bg: '#F8D8D8', dot: '#EA4335', art: ART.sparkle, title: 'Gemini watches', body: 'Gemini on Google Cloud spots broken slabs, missing ramps, open drains and blocked kerbs, second by second.' },
-  { bg: '#FFE7A5', dot: '#E37400', art: ART.envelope, title: 'Send the complaint', body: 'Review what Gemini found, then send a ready complaint to PMC or Maha Metro in English, मराठी or हिंदी.' },
-  { bg: '#CCF6C5', dot: '#34A853', art: ART.pin, title: 'Track the fix', body: 'Your report lands on a shared map. Neighbours confirm it, and mark it fixed when it is.' },
+  { bg: GEMINI_TINTS[0].bg, dot: GEMINI_TINTS[0].ink, art: ART.camera, title: 'Record 30 seconds', body: 'Stand at a metro exit and film the footpath you would walk. GPS picks the nearest of 47 stations; you can change the exit.' },
+  { bg: GEMINI_TINTS[1].bg, dot: GEMINI_TINTS[1].ink, art: ART.sparkle, title: 'Gemini lists the hazards', body: 'Each hazard comes back with a severity from 1 to 5, the second it appears in your clip, and who it blocks. The exit gets a walkability score out of 100.' },
+  { bg: GEMINI_TINTS[2].bg, dot: GEMINI_TINTS[2].ink, art: ART.envelope, title: 'You check it, then send', body: 'Delete anything Gemini got wrong. The complaint is written from what you kept, in English, मराठी or हिंदी, and goes to PMC or Maha Metro from your Gmail.' },
+  { bg: GEMINI_TINTS[3].bg, dot: GEMINI_TINTS[3].ink, art: ART.pin, title: 'The map keeps count', body: 'The report appears on a shared map. Others can confirm a hazard is still there; it is marked fixed when you, or two other people, say so.' },
+];
+
+const HAZARD_TYPES = [
+  ['Broken or uneven paving', 'Cracked slabs, sudden drops, loose tiles'],
+  ['No kerb ramp', 'Crossings that need a step down from a high kerb'],
+  ['Open drains and manholes', 'Missing or broken covers on the walking line'],
+  ['Footpath blocked', 'Parked two-wheelers, autos, vendors, debris'],
+  ['No tactile paving', 'Guide strips that stop or never start'],
+  ['No footpath at all', 'Stretches where people must walk on the road'],
+];
+
+const GEMINI_JOBS = [
+  { tag: 'watches', title: 'Reads your video', body: 'Gemini 3.5 Flash on Google Cloud’s Vertex AI watches the whole clip, not single photos, so it sees a kerb as you approach it. Clips that are not a footpath are rejected.' },
+  { tag: 'writes', title: 'Drafts the complaint', body: 'Subject, impact and the repair requested, in three languages, from the findings you approved. It is told not to invent laws, reference numbers or measurements.' },
+  { tag: 'acts', title: 'Ask Stroll, the agent', body: 'Speak or type. It looks up live audits for any station, finds the best exit for a wheelchair or pram, searches Google for helplines, opens the camera at the right exit, and prepares the email. You tap Send.' },
+];
+
+const FAQ = [
+  ['Is it free?', 'Yes. It runs in your phone’s browser; there is nothing to install. Add it to your home screen if you like.'],
+  ['What do you store?', 'Your name, email and photo from Google, your “walking with” choices, and the reports you post. Clips are private and deleted automatically after 30 days.'],
+  ['Who sees my reports?', 'Everyone signed in sees reports on the map with your first name. Your email and clips are never shown.'],
+  ['Does anything get sent without me?', 'No. Complaints go only when you tap Send, from your own Gmail, to the address shown. You can also copy the text or save a PDF.'],
+  ['Can I delete my account?', 'Yes, from your profile. It removes your account and every report you posted.'],
 ];
 
 const EXAMPLE_HAZARDS = [
@@ -173,7 +151,7 @@ const EXAMPLE_HAZARDS = [
   { type: 'Footpath blocked', level: 3, at: 25, note: 'Parked two-wheelers' },
 ];
 
-const WORDS = ['Wheelchairs', 'Elderly', 'Prams', 'Low vision', 'Ramps', 'Kerbs', 'Drains', 'Footpaths'];
+const WORDS = ['Broken slabs', 'Missing ramps', 'Open drains', 'Parked bikes', 'High kerbs', 'No tactile paving'];
 
 function GoogleG() {
   return (
@@ -219,20 +197,22 @@ function SignInButton({ available, compact }: { available: boolean; compact?: bo
   );
 }
 
+const H2 = 'text-[38px] font-black leading-[1] tracking-[-1.5px]';
+
 export function Landing({ available }: { available: boolean }) {
   const stats = useStats();
   const numbers = [
-    { value: METRO_STATIONS.length, label: 'Metro stations', color: '#4285F4' },
-    { value: stats?.audits ?? null, label: 'Walks audited', color: '#EA4335' },
-    { value: stats?.hazards ?? null, label: 'Hazards flagged', color: '#E37400' },
-    { value: stats?.guardians ?? null, label: 'Footpath Guardians', color: '#34A853' },
+    { value: METRO_STATIONS.length, label: 'Metro stations covered', color: GEMINI_TINTS[0].ink },
+    { value: stats?.audits ?? null, label: 'Exits audited so far', color: GEMINI_TINTS[1].ink },
+    { value: stats?.hazards ?? null, label: 'Hazards flagged', color: GEMINI_TINTS[2].ink },
+    { value: stats?.guardians ?? null, label: 'People signed up', color: GEMINI_TINTS[3].ink },
   ];
 
   return (
     <div className="min-h-dvh overflow-x-hidden bg-white text-ink">
-      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[520px] bg-[linear-gradient(160deg,#E8F0FE_0%,#FFFFFF_55%,#FEF7E0_100%)]" />
+      <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-0 h-[560px] bg-[linear-gradient(170deg,#E8F0FE_0%,#F4EEFC_40%,#FCEFF1_72%,#FFFFFF_100%)]" />
 
-      <div className="relative flex flex-col gap-14 px-5 pb-[calc(var(--sab)+28px)] pt-[calc(var(--sat)+12px)]">
+      <div className="relative flex flex-col gap-16 px-5 pb-[calc(var(--sab)+28px)] pt-[calc(var(--sat)+12px)]">
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <GoogleSpark size={28} />
@@ -242,65 +222,96 @@ export function Landing({ available }: { available: boolean }) {
         </header>
 
         {/* hero */}
-        <section className="-mt-6 flex flex-col gap-5">
-          <span className="font-code text-[13px] text-muted">// Gemini Hackathon · Pune</span>
+        <section className="-mt-8 flex flex-col gap-5">
+          <span className="font-code text-[13px] text-muted">// Pune Metro · footpath audits</span>
           <h1 className="text-[64px] font-black leading-[.92] tracking-[-3px]">
             <span className="font-code font-medium tracking-[-4px] text-[#4285F4]">{'{'}</span>Stroll
             <br />
-            Pune<span className="font-code font-medium tracking-[-4px] text-[#34A853]">{'}'}</span>
+            <span className="gemini-text">Pune</span><span className="font-code font-medium tracking-[-4px] text-[#D96570]">{'}'}</span>
           </h1>
-          <p className="flex gap-2 text-[30px] font-extrabold leading-none tracking-[-1px]">
-            <span className="text-[#4285F4]">Walk</span><span className="text-[#EA4335]">Spot</span><span className="text-[#34A853]">Fix</span>
+          <p className="text-[19px] font-semibold leading-[1.4] tracking-[-0.2px]">
+            Check the footpath outside any Pune Metro exit in 30 seconds, and send the city a complaint it can act on.
           </p>
-          <p className="text-[17px] leading-[1.5] text-muted">
-            Film 30 seconds outside any metro exit. <span className="font-semibold text-ink">Gemini</span> finds every broken slab, missing ramp and blocked kerb, scores the walk, and drafts the complaint.
+          <p className="text-[16px] leading-[1.55] text-muted">
+            Film the walk from the exit. <span className="font-semibold text-ink">Gemini</span> lists every hazard with the second it appears and who it blocks, scores the exit out of 100, and writes the complaint to PMC or Maha Metro in English, मराठी or हिंदी.
           </p>
           <SignInButton available={available} />
-          <p className="-mt-2 text-center text-[12px] text-muted">Free · No app to install · Clips auto-delete in 30 days</p>
-        </section>
-
-        {/* sticker playground */}
-        <section className="flex flex-col gap-3">
-          <div className="relative h-[340px] overflow-hidden rounded-[32px] bg-[#C3ECF6] [background-image:radial-gradient(rgba(66,133,244,.35)_1.2px,transparent_1.2px)] [background-size:14px_14px]">
-            <span className="absolute left-5 top-4 font-code text-[13px] text-[#0B57D0]">00</span>
-            {STICKERS.map((s, i) => <Sticker key={s.emoji} {...s} delay={i * 0.35} />)}
-            <span className="pointer-events-none absolute bottom-4 left-5 right-5 z-20 text-[22px] font-extrabold leading-tight tracking-[-0.5px]">Everyone deserves the footpath.</span>
-          </div>
-          <p className="font-code text-[12px] text-muted">↑ drag the stickers around</p>
+          <p className="-mt-2 text-center text-[12px] text-muted">Free · Works in your phone’s browser · Clips deleted after 30 days</p>
         </section>
 
         {/* numbers */}
         <section className="flex flex-col gap-6">
-          <h2 className="text-[40px] font-black leading-[1] tracking-[-1.5px]">Stroll in numbers</h2>
+          <h2 className={H2}>Stroll in numbers</h2>
           <div className="grid grid-cols-2 gap-x-4 gap-y-7">
             {numbers.map((n) => (
               <div key={n.label} className="flex flex-col gap-1 border-t-2 pt-3" style={{ borderColor: n.color }}>
                 <span className="text-[52px] font-black leading-none tracking-[-2px]" style={{ color: n.color }}><CountUp value={n.value} /></span>
-                <span className="text-[15px] font-medium text-muted">{n.label}</span>
+                <span className="text-[14px] font-medium leading-tight text-muted">{n.label}</span>
               </div>
             ))}
           </div>
+          <p className="font-code text-[12px] text-muted">// live from the database, updated every minute</p>
+        </section>
+
+        {/* why */}
+        <section className="flex flex-col gap-4">
+          <span className="font-code text-[13px] text-muted">// why</span>
+          <h2 className={H2}>The metro is step-free. The last 200 metres often aren’t.</h2>
+          <p className="text-[16px] leading-[1.6] text-muted">
+            Pune Metro stations have lifts and ramps, but the walk from the exit gate is the city’s footpath. Where it is broken, blocked or ends at a high kerb, people in wheelchairs, older people, parents with prams and people with low vision end up walking on the road.
+          </p>
+          <p className="text-[16px] leading-[1.6] text-muted">
+            A complaint that gets fixed needs the exact place, proof, and who is affected. Stroll collects all three from one short clip, and keeps the report public until the hazard is fixed.
+          </p>
         </section>
 
         {/* steps */}
         <section className="flex flex-col gap-4">
-          <h2 className="text-[40px] font-black leading-[1] tracking-[-1.5px]">What a walk looks like</h2>
+          <span className="font-code text-[13px] text-muted">// how it works</span>
+          <h2 className={H2}>From clip to complaint</h2>
           {STEPS.map((step, i) => (
             <article key={step.title} className="flex flex-col gap-4 rounded-[32px] p-6" style={{ background: step.bg }}>
               <span className="font-code text-[15px] text-[#444746]">{String(i + 1).padStart(2, '0')}</span>
-              <div className="flex h-[150px] items-center justify-center"><DotArt art={step.art} color={step.dot} height={i === 1 ? 140 : 110} /></div>
-              <h3 className="text-[32px] font-extrabold leading-[1.05] tracking-[-1px]">{step.title}</h3>
+              <div className="flex h-[140px] items-center justify-center"><DotArt art={step.art} color={step.dot} height={i === 1 ? 130 : 104} /></div>
+              <h3 className="text-[30px] font-extrabold leading-[1.05] tracking-[-1px]">{step.title}</h3>
               <p className="text-[16px] leading-[1.5]">{step.body}</p>
             </article>
           ))}
         </section>
 
+        {/* what gemini does */}
+        <section className="flex flex-col gap-4">
+          <span className="flex items-center gap-1.5 font-code text-[13px] text-muted"><GeminiSpark size={13} /> // built on Gemini</span>
+          <h2 className={H2}>Three jobs Gemini does</h2>
+          {GEMINI_JOBS.map((job) => (
+            <article key={job.tag} className="gemini-border flex flex-col gap-2 rounded-[28px] bg-white p-5">
+              <span className="self-start rounded-full bg-ai-tint px-3 py-1 font-code text-[12px] text-[#4B44B8]">gemini.{job.tag}()</span>
+              <h3 className="text-[24px] font-extrabold leading-[1.1] tracking-[-0.6px]">{job.title}</h3>
+              <p className="text-[15px] leading-[1.55] text-muted">{job.body}</p>
+            </article>
+          ))}
+        </section>
+
+        {/* what gets flagged */}
+        <section className="flex flex-col gap-4">
+          <span className="font-code text-[13px] text-muted">// what it looks for</span>
+          <h2 className={H2}>Hazards Gemini flags</h2>
+          <ul className="grid grid-cols-2 gap-2.5">
+            {HAZARD_TYPES.map(([title, note], i) => (
+              <li key={title} className="flex flex-col gap-1 rounded-[22px] p-4" style={{ background: GEMINI_TINTS[i % 4].bg }}>
+                <span className="text-[16px] font-extrabold leading-tight">{title}</span>
+                <span className="text-[13px] leading-snug text-muted">{note}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+
         {/* marquee */}
-        <section aria-label="Who Stroll is for" className="-mx-5 flex flex-col gap-2 overflow-hidden py-2">
+        <section aria-hidden="true" className="-mx-5 flex flex-col gap-2 overflow-hidden py-1">
           {[false, true].map((reverse) => (
-            <div key={String(reverse)} className={`marquee flex w-max gap-6 ${reverse ? 'marquee-rev' : ''}`} aria-hidden={reverse}>
+            <div key={String(reverse)} className={`marquee flex w-max gap-6 ${reverse ? 'marquee-rev' : ''}`}>
               {[...WORDS, ...WORDS].map((word, i) => (
-                <span key={i} className={`whitespace-nowrap text-[34px] font-black tracking-[-1px] ${i % 2 ? 'text-transparent [-webkit-text-stroke:1.5px_#1f1f1f]' : ''}`}>{word} ✦</span>
+                <span key={i} className={`whitespace-nowrap text-[34px] font-black tracking-[-1px] ${i % 2 ? 'text-transparent [-webkit-text-stroke:1.5px_#1f1f1f]' : ''}`}>{word} <GeminiSpark size={22} className="ml-4 inline align-middle" /></span>
               ))}
             </div>
           ))}
@@ -308,7 +319,8 @@ export function Landing({ available }: { available: boolean }) {
 
         {/* example */}
         <section className="flex flex-col gap-4">
-          <h2 className="text-[40px] font-black leading-[1] tracking-[-1.5px]">What Gemini sends back</h2>
+          <span className="font-code text-[13px] text-muted">// sample output</span>
+          <h2 className={H2}>What an audit looks like</h2>
           <figure className="flex flex-col gap-3.5 rounded-[32px] bg-white p-5 shadow-[0_0_0_1px_#E9EEF6,0_18px_40px_-18px_rgba(31,31,31,.25)]">
             <figcaption className="flex items-center justify-between font-code text-[12px] text-muted">
               <span>example.audit</span><span>District Court · Exit B</span>
@@ -317,7 +329,6 @@ export function Landing({ available }: { available: boolean }) {
               <ScoreRing score={54} />
               <p className="text-[14px] leading-[1.45]">Narrow footpath, a broken slab and no ramp at the crossing. Wheelchair users have to step onto the road.</p>
             </div>
-            <div className="flex items-center gap-2 text-[13px] font-medium"><GeminiSpark size={14} /> 3 hazards in a 30 s clip</div>
             <ul className="flex flex-col gap-2">
               {EXAMPLE_HAZARDS.map((h) => (
                 <li key={h.type} className="flex items-center gap-3 rounded-2xl bg-surface px-3 py-2.5">
@@ -330,20 +341,53 @@ export function Landing({ available }: { available: boolean }) {
                 </li>
               ))}
             </ul>
+            <p className="text-[12px] text-muted">An illustration of the format. Real audits appear on the map once people post them.</p>
           </figure>
+        </section>
+
+        {/* where complaints go */}
+        <section className="flex flex-col gap-4">
+          <span className="font-code text-[13px] text-muted">// where complaints go</span>
+          <h2 className={H2}>The right desk, first time</h2>
+          {([
+            ['PMC', 'Footpaths, kerbs, drains, parking and vendors on city roads.', GEMINI_TINTS[0].bg],
+            ['Maha Metro', 'The station itself: gates, stairs, lifts and the area inside its boundary.', GEMINI_TINTS[1].bg],
+          ] as const).map(([key, scope, bg]) => (
+            <article key={key} className="flex flex-col gap-2 rounded-[28px] p-5" style={{ background: bg }}>
+              <h3 className="text-[24px] font-extrabold tracking-[-0.6px]">{key}</h3>
+              <p className="text-[15px] leading-[1.5]">{scope}</p>
+              <p className="font-code text-[12px] leading-[1.6] text-[#444746]">{AUTHORITIES[key].email}<br />{AUTHORITIES[key].phone}</p>
+            </article>
+          ))}
+        </section>
+
+        {/* faq */}
+        <section className="flex flex-col gap-4">
+          <span className="font-code text-[13px] text-muted">// questions</span>
+          <h2 className={H2}>Good to know</h2>
+          <div className="flex flex-col divide-y divide-hairline rounded-[28px] bg-surface px-5">
+            {FAQ.map(([q, a]) => (
+              <details key={q} className="group py-4">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-3 text-[17px] font-bold">
+                  {q}<span className="text-[22px] font-normal text-muted transition-transform group-open:rotate-45">+</span>
+                </summary>
+                <p className="pt-2 text-[15px] leading-[1.55] text-muted">{a}</p>
+              </details>
+            ))}
+          </div>
         </section>
 
         {/* closing CTA */}
         <section className="flex flex-col gap-5 rounded-[32px] bg-ink p-7 text-white">
-          <span className="font-code text-[13px] text-white/60">// your next metro ride</span>
-          <h2 className="text-[40px] font-black leading-[1] tracking-[-1.5px]">See you at the next exit.</h2>
-          <p className="text-[15px] leading-[1.5] text-white/75">Sign in once. Your reports are saved to your Google account on every device.</p>
+          <span className="font-code text-[13px] text-white/60">// start</span>
+          <h2 className={H2}>Audit the exit you use every day.</h2>
+          <p className="text-[15px] leading-[1.5] text-white/75">Sign in with Google. Your reports are saved to your account and follow you to any phone.</p>
           <div className="[&_button]:bg-white [&_button]:text-ink"><SignInButton available={available} /></div>
         </section>
 
         <footer className="flex flex-col gap-1.5 text-[12px] leading-[1.5] text-muted">
           <span className="flex items-center gap-1.5 font-medium text-ink"><GeminiSpark size={12} /> Built with Gemini on Google Cloud · Pune</span>
-          <span>We store your name, email and the reports you post. Clips are private and deleted after 30 days. Delete your account any time from your profile.</span>
+          <span>Station data from OpenStreetMap. Complaint contacts from PMC CARE and punemetrorail.org.</span>
         </footer>
       </div>
     </div>

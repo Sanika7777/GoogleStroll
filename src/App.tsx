@@ -1,5 +1,6 @@
 import type { User } from 'firebase/auth';
 import { useEffect, useMemo, useState } from 'react';
+import { AgentSheet } from './components/AgentSheet';
 import { BottomNav } from './components/BottomNav';
 import { ComplaintDialog } from './components/ComplaintDialog';
 import { ExitsTab } from './components/ExitsTab';
@@ -8,7 +9,7 @@ import { MapTab } from './components/MapTab';
 import { ProfileSheet } from './components/ProfileSheet';
 import { RecordTab } from './components/RecordTab';
 import { ReportsTab } from './components/ReportsTab';
-import { api } from './data/api';
+import { api, type AgentAction } from './data/api';
 import { mapReportsToHazards } from './data/demo';
 import { PUNE_METRO_EXITS, type AuditReportItem, type TabId } from './data/stations';
 
@@ -27,6 +28,7 @@ export default function App({ user }: { user: User }) {
   const [notice, setNotice] = useState<string | null>(null);
   const [complaintReport, setComplaintReport] = useState<AuditReportItem | null>(null);
   const [showProfile, setShowProfile] = useState(false);
+  const [showAgent, setShowAgent] = useState(false);
 
   const myReports = useMemo(() => serverReports.filter((r) => r.mine), [serverReports]);
   const mapReports = serverReports; // everyone's reports, newest first
@@ -80,6 +82,17 @@ export default function App({ user }: { user: User }) {
     api('POST', `/api/reports/${report.id}/sent`).then(() => replaceReport({ ...report, status: 'Sent' })).catch(fail);
   }
 
+  function handleAgentOpen(action: Extract<AgentAction, { type: 'open' }>) {
+    setShowAgent(false);
+    if (action.exitId) setSelectedStationId(action.exitId);
+    setActiveTab(action.screen === 'exit' ? 'exits' : action.screen);
+  }
+
+  function handleAgentEmailSent(reportId: string) {
+    const report = serverReports.find((r) => r.id === reportId);
+    if (report) handleComplaintSent(report);
+  }
+
   function handleAuditStation(stationId: string) {
     setSelectedStationId(stationId);
     setActiveTab('record');
@@ -118,6 +131,7 @@ export default function App({ user }: { user: User }) {
           onDetails={handleOpenExit}
           onSeeMap={() => setActiveTab('map')}
           onOpenProfile={() => setShowProfile(true)}
+          onAsk={() => setShowAgent(true)}
         />
       )}
       {activeTab === 'record' && (
@@ -176,6 +190,7 @@ export default function App({ user }: { user: User }) {
       {complaintReport && (
         <ComplaintDialog report={complaintReport} onSent={() => handleComplaintSent(complaintReport)} onClose={() => setComplaintReport(null)} />
       )}
+      {showAgent && <AgentSheet onClose={() => setShowAgent(false)} onOpen={handleAgentOpen} onEmailSent={handleAgentEmailSent} />}
       {showProfile && <ProfileSheet user={user} reports={myReports} onClose={() => setShowProfile(false)} onError={fail} />}
     </div>
   );

@@ -1,12 +1,21 @@
-import { tone } from './icons';
+import { GeminiSpark, tone } from './icons';
 
 interface ScoreRingProps {
-  score: number;
+  /** Undefined = not audited yet: a dashed ring waiting for Gemini. */
+  score?: number;
   size?: number;
   caption?: string;
 }
 
 export function ScoreRing({ score, size = 84, caption = '/100' }: ScoreRingProps) {
+  if (score === undefined) {
+    return (
+      <div className="flex shrink-0 flex-col items-center justify-center gap-1 rounded-full border-2 border-dashed border-outline" style={{ width: size, height: size }} role="img" aria-label="Not scored yet">
+        <GeminiSpark size={Math.round(size / 3.6)} />
+        <span className="text-[11px] font-medium leading-none text-muted">not scored</span>
+      </div>
+    );
+  }
   const value = Math.min(100, Math.max(0, Math.round(score)));
   const t = tone(value);
   const stroke = size >= 96 ? 10 : 9;

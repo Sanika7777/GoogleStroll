@@ -40,7 +40,9 @@ People do complain. Most complaints go nowhere because they lack three things an
 ## Watch it
 
 <!-- Drag brag-output/brag.mp4 onto the next line in GitHub's editor. GitHub replaces it with a https://github.com/user-attachments/assets/... link that plays inline, with sound. -->
-UPLOAD_DEMO_VIDEO_HERE
+https://github.com/user-attachments/assets/21aa4461-4fe0-42bb-8ed7-f1b29d3a5c62
+
+
 
 <p align="center"><sub>24 seconds, sound on. The voice in the second half is Gemini speaking Marathi, live from the app.</sub></p>
 

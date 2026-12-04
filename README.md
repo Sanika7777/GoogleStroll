@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://stroll-ywhngz2jhq-el.a.run.app"><img src="https://img.shields.io/badge/Live%20app-open%20on%20your%20phone-0B57D0?style=for-the-badge" alt="Live app" /></a>
-  <a href="brag-output/brag.mp4"><img src="https://img.shields.io/badge/Demo-24%20seconds%2C%20sound%20on-9B72CB?style=for-the-badge" alt="Demo video" /></a>
+  <a href="#watch-it"><img src="https://img.shields.io/badge/Demo-24%20seconds%2C%20sound%20on-9B72CB?style=for-the-badge" alt="Demo video" /></a>
 </p>
 
 <p align="center">
@@ -39,9 +39,8 @@ People do complain. Most complaints go nowhere because they lack three things an
 
 ## Watch it
 
-<p align="center">
-  <a href="brag-output/brag.mp4"><img src="docs/readme/demo-video.jpg" alt="Play the 24-second Stroll demo" width="88%" /></a>
-</p>
+<!-- Drag brag-output/brag.mp4 onto the next line in GitHub's editor. GitHub replaces it with a https://github.com/user-attachments/assets/... link that plays inline, with sound. -->
+UPLOAD_DEMO_VIDEO_HERE
 
 <p align="center"><sub>24 seconds, sound on. The voice in the second half is Gemini speaking Marathi, live from the app.</sub></p>
 
@@ -55,10 +54,6 @@ People do complain. Most complaints go nowhere because they lack three things an
 | **04** | **See it fixed** | Tap a hazard and Gemini redraws that frame of your clip as the footpath would look after a proper repair. |
 | **05** | **Send** | Gemini writes the complaint in English, मराठी or हिंदी, addressed to PMC or Maha Metro depending on who owns that stretch. It goes from your own Gmail, with a PDF if you want one. |
 | **06** | **The map keeps count** | The report joins a shared map. Neighbours confirm it is still broken; it is marked fixed when you, or two other people, say so. |
-
-<p align="center">
-  <img src="docs/readme/demo.gif" alt="Gemini lists hazards to the second, then redraws the footpath repaired" width="80%" />
-</p>
 
 ## Inside the app
 

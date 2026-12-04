@@ -57,13 +57,8 @@ export const PinIcon = ({ size = 14 }: { size?: number }) => <Stroke size={size}
 export const SpeakerIcon = ({ on }: { on: boolean }) => <Stroke size={18}><path d="M4 9v6h4l5 4V5L8 9z" />{on ? <path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" /> : <path d="M17 9l5 6M22 9l-5 6" />}</Stroke>;
 export const ArrowIcon = ({ size = 16 }: { size?: number }) => <Stroke size={size} width={2.4}><path d="M5 12h14M13 6l6 6-6 6" /></Stroke>;
 
-/** Card tints taken from the Gemini gradient stops (blue, violet, rose, cyan), with the matching strong ink. */
-export const GEMINI_TINTS = [
-  { bg: '#E8F0FE', ink: '#4285F4' },
-  { bg: '#F1EAFB', ink: '#9B72CB' },
-  { bg: '#FCE9EC', ink: '#D96570' },
-  { bg: '#E1F3FC', ink: '#1BA1E3' },
-] as const;
+/** Gemini gradient stops. Used for accents (numbers, labels, bars); card surfaces stay white, as in Gemini and AI Studio. */
+export const GEMINI_ACCENTS = ['#4285F4', '#9B72CB', '#D96570', '#1BA1E3'] as const;
 
 export const CopyIcon = () => <Stroke size={20}><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></Stroke>;
 

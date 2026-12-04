@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { signInWithGoogle } from '../data/api';
 import { AUTHORITIES } from '../data/complaint';
 import { METRO_STATIONS } from '../data/stations';
-import { GEMINI_TINTS, GeminiSpark, GoogleSpark, formatClip, severity } from './icons';
+import { GEMINI_ACCENTS, GeminiSpark, GoogleSpark, formatClip, severity } from './icons';
 import { ScoreRing } from './ScoreRing';
 
 /* dotted pixel illustrations */
@@ -116,10 +116,10 @@ function CountUp({ value }: { value: number | null }) {
 /* content */
 
 const STEPS = [
-  { bg: GEMINI_TINTS[0].bg, dot: GEMINI_TINTS[0].ink, art: ART.camera, title: 'Record 30 seconds', body: 'Stand at a metro exit and film the footpath you would walk. GPS picks the nearest of 47 stations; you can change the exit.' },
-  { bg: GEMINI_TINTS[1].bg, dot: GEMINI_TINTS[1].ink, art: ART.sparkle, title: 'Gemini lists the hazards', body: 'Each hazard comes back with a severity from 1 to 5, the second it appears in your clip, and who it blocks. The exit gets a walkability score out of 100.' },
-  { bg: GEMINI_TINTS[2].bg, dot: GEMINI_TINTS[2].ink, art: ART.envelope, title: 'You check it, then send', body: 'Delete anything Gemini got wrong. The complaint is written from what you kept, in English, मराठी or हिंदी, and goes to PMC or Maha Metro from your Gmail.' },
-  { bg: GEMINI_TINTS[3].bg, dot: GEMINI_TINTS[3].ink, art: ART.pin, title: 'The map keeps count', body: 'The report appears on a shared map. Others can confirm a hazard is still there; it is marked fixed when you, or two other people, say so.' },
+  { dot: GEMINI_ACCENTS[0], art: ART.camera, title: 'Record 30 seconds', body: 'Stand at a metro exit and film the footpath you would walk. GPS picks the nearest of 47 stations; you can change the exit.' },
+  { dot: GEMINI_ACCENTS[1], art: ART.sparkle, title: 'Gemini lists the hazards', body: 'Each hazard comes back with a severity from 1 to 5, the second it appears in your clip, and who it blocks. The exit gets a walkability score out of 100.' },
+  { dot: GEMINI_ACCENTS[2], art: ART.envelope, title: 'You check it, then send', body: 'Delete anything Gemini got wrong. The complaint is written from what you kept, in English, मराठी or हिंदी, and goes to PMC or Maha Metro from your Gmail.' },
+  { dot: GEMINI_ACCENTS[3], art: ART.pin, title: 'The map keeps count', body: 'The report appears on a shared map. Others can confirm a hazard is still there; it is marked fixed when you, or two other people, say so.' },
 ];
 
 const HAZARD_TYPES = [
@@ -202,10 +202,10 @@ const H2 = 'text-[38px] font-black leading-[1] tracking-[-1.5px]';
 export function Landing({ available }: { available: boolean }) {
   const stats = useStats();
   const numbers = [
-    { value: METRO_STATIONS.length, label: 'Metro stations covered', color: GEMINI_TINTS[0].ink },
-    { value: stats?.audits ?? null, label: 'Exits audited so far', color: GEMINI_TINTS[1].ink },
-    { value: stats?.hazards ?? null, label: 'Hazards flagged', color: GEMINI_TINTS[2].ink },
-    { value: stats?.guardians ?? null, label: 'People signed up', color: GEMINI_TINTS[3].ink },
+    { value: METRO_STATIONS.length, label: 'Metro stations covered', color: GEMINI_ACCENTS[0] },
+    { value: stats?.audits ?? null, label: 'Exits audited so far', color: GEMINI_ACCENTS[1] },
+    { value: stats?.hazards ?? null, label: 'Hazards flagged', color: GEMINI_ACCENTS[2] },
+    { value: stats?.guardians ?? null, label: 'People signed up', color: GEMINI_ACCENTS[3] },
   ];
 
   return (
@@ -270,8 +270,8 @@ export function Landing({ available }: { available: boolean }) {
           <span className="font-code text-[13px] text-muted">// how it works</span>
           <h2 className={H2}>From clip to complaint</h2>
           {STEPS.map((step, i) => (
-            <article key={step.title} className="flex flex-col gap-4 rounded-[32px] p-6" style={{ background: step.bg }}>
-              <span className="font-code text-[15px] text-[#444746]">{String(i + 1).padStart(2, '0')}</span>
+            <article key={step.title} className="card-ring gemini-wash flex flex-col gap-4 rounded-[32px] p-6">
+              <span className="font-code text-[15px]" style={{ color: step.dot }}>// {String(i + 1).padStart(2, '0')}</span>
               <div className="flex h-[140px] items-center justify-center"><DotArt art={step.art} color={step.dot} height={i === 1 ? 130 : 104} /></div>
               <h3 className="text-[30px] font-extrabold leading-[1.05] tracking-[-1px]">{step.title}</h3>
               <p className="text-[16px] leading-[1.5]">{step.body}</p>
@@ -298,7 +298,7 @@ export function Landing({ available }: { available: boolean }) {
           <h2 className={H2}>Hazards Gemini flags</h2>
           <ul className="grid grid-cols-2 gap-2.5">
             {HAZARD_TYPES.map(([title, note], i) => (
-              <li key={title} className="flex flex-col gap-1 rounded-[22px] p-4" style={{ background: GEMINI_TINTS[i % 4].bg }}>
+              <li key={title} className="card-ring flex flex-col gap-1 rounded-[22px] bg-white p-4"><span className="mb-1 h-1 w-8 rounded-full" style={{ background: GEMINI_ACCENTS[i % 4] }} />
                 <span className="text-[16px] font-extrabold leading-tight">{title}</span>
                 <span className="text-[13px] leading-snug text-muted">{note}</span>
               </li>
@@ -350,13 +350,13 @@ export function Landing({ available }: { available: boolean }) {
           <span className="font-code text-[13px] text-muted">// where complaints go</span>
           <h2 className={H2}>The right desk, first time</h2>
           {([
-            ['PMC', 'Footpaths, kerbs, drains, parking and vendors on city roads.', GEMINI_TINTS[0].bg],
-            ['Maha Metro', 'The station itself: gates, stairs, lifts and the area inside its boundary.', GEMINI_TINTS[1].bg],
-          ] as const).map(([key, scope, bg]) => (
-            <article key={key} className="flex flex-col gap-2 rounded-[28px] p-5" style={{ background: bg }}>
+            ['PMC', 'Footpaths, kerbs, drains, parking and vendors on city roads.', GEMINI_ACCENTS[0]],
+            ['Maha Metro', 'The station itself: gates, stairs, lifts and the area inside its boundary.', GEMINI_ACCENTS[1]],
+          ] as const).map(([key, scope, accent]) => (
+            <article key={key} className="card-ring flex flex-col gap-2 rounded-[28px] border-l-4 bg-white p-5" style={{ borderLeftColor: accent }}>
               <h3 className="text-[24px] font-extrabold tracking-[-0.6px]">{key}</h3>
               <p className="text-[15px] leading-[1.5]">{scope}</p>
-              <p className="font-code text-[12px] leading-[1.6] text-[#444746]">{AUTHORITIES[key].email}<br />{AUTHORITIES[key].phone}</p>
+              <p className="font-code text-[12px] leading-[1.6] text-muted">{AUTHORITIES[key].email}<br />{AUTHORITIES[key].phone}</p>
             </article>
           ))}
         </section>

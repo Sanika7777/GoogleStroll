@@ -2,7 +2,7 @@ import type { User } from 'firebase/auth';
 import { useEffect, useState } from 'react';
 import { ACCESSIBILITY_PREFERENCES, formatDistance } from '../data/mobile';
 import { METRO_LINES, PUNE_METRO_EXITS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
-import { ArrowIcon, CheckIcon, GEMINI_TINTS, GeminiSpark, GoogleSpark, PinIcon, VideoIcon, tone } from './icons';
+import { ArrowIcon, CheckIcon, GEMINI_ACCENTS, GeminiSpark, GoogleSpark, PinIcon, VideoIcon, tone } from './icons';
 import { ScoreRing } from './ScoreRing';
 
 interface HomeTabProps {
@@ -172,10 +172,10 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
           {nearby.map((exit, i) => {
             const { score } = scoreFor(exit.id);
             const exitTone = score === undefined ? null : tone(score);
-            const tint = GEMINI_TINTS[i % GEMINI_TINTS.length];
+            const accent = GEMINI_ACCENTS[i % GEMINI_ACCENTS.length];
             return (
-              <button key={exit.id} type="button" onClick={() => onDetails(exit.id)} className="flex flex-col gap-2 rounded-[24px] p-4 text-left" style={{ background: tint.bg }}>
-                <span className="font-code text-[12px]" style={{ color: tint.ink }}>0{i + 2}</span>
+              <button key={exit.id} type="button" onClick={() => onDetails(exit.id)} className="card-ring flex flex-col gap-2 rounded-[24px] bg-white p-4 text-left">
+                <span className="font-code text-[12px]" style={{ color: accent }}>// 0{i + 2}</span>
                 {score === undefined ? (
                   <span className="flex h-10 items-center"><GeminiSpark size={34} /></span>
                 ) : (

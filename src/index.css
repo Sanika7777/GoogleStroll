@@ -23,7 +23,10 @@
 :root.in-device {
   --sat: 54px;
   --sab: 34px;
+  /* Inside the desktop phone frame, let a finished scroll carry on to the page and its footer. */
+  overscroll-behavior: auto;
 }
+html:has(#about) { scroll-behavior: smooth; }
 
 @layer base {
   html {

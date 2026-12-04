@@ -2,6 +2,7 @@ import { AFFECTED_GROUPS } from '../data/analysis';
 import { relativeDay } from '../data/mobile';
 import { METRO_STATIONS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
 import { BackIcon, GeminiNote, VideoIcon, tone } from './icons';
+import { ScoreRing } from './ScoreRing';
 
 interface ExitsTabProps {
   selectedStationId: string;
@@ -43,7 +44,6 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
   const stats = { audits: exitReports.length, open: open.length, fixed: exitReports.reduce((n, r) => n + (r.fixedHazardIds?.length ?? 0), 0) };
   const exitName = exit.exitLabel.split(' · ')[0];
   const t = tone(score);
-  const scoreColor = score >= 70 ? '#146C2E' : score >= 40 ? '#B06000' : '#B3261E';
   const delta = trend[trend.length - 1] - trend[0];
   const auditLabel = /^exit /i.test(exitName) ? `Audit exit ${shortExit(exit.exitLabel)}` : `Audit ${exitName.toLowerCase()}`;
 
@@ -82,23 +82,21 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
       )}
 
       {audited && <>
-      <section className="flex flex-col gap-3 rounded-[32px] p-5" style={{ background: t.bg }}>
-        <span className="font-code text-[13px] text-[#444746]">01 · {exitName.toLowerCase()} score</span>
-        <div className="flex items-end justify-between">
-          <div className="flex flex-col gap-1">
-            <span className="flex items-baseline gap-1.5">
-              <span className="text-[80px] font-black leading-[.85] tracking-[-4px]" style={{ color: scoreColor }}>{score}</span>
-              <span className="text-[16px] font-semibold text-[#444746]">/100 · {t.word}</span>
-            </span>
-            <span className="text-[13px] text-[#444746]">{trend.length > 1 ? `${delta >= 0 ? 'Up' : 'Down'} ${Math.abs(delta)} over the last ${trend.length} audits` : `From 1 audit · ${relativeDay(latest?.recordedAt)}`}</span>
+      <section className="card-ring gemini-wash flex flex-col gap-4 rounded-[32px] p-5">
+        <span className="font-code text-[13px] text-muted">// {exitName.toLowerCase()} score</span>
+        <div className="flex items-center gap-4">
+          <ScoreRing score={score} size={104} caption="walkability" />
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <span className="self-start rounded-full px-3 py-1 text-[13px] font-semibold" style={{ background: t.bg, color: t.text }}>{t.word}</span>
+            <span className="text-[13px] leading-snug text-muted">{trend.length > 1 ? `${delta >= 0 ? 'Up' : 'Down'} ${Math.abs(delta)} over the last ${trend.length} audits` : `From 1 audit · ${relativeDay(latest?.recordedAt)}`}</span>
+            {trend.length > 1 && <Sparkline points={trend} color="#9B72CB" />}
           </div>
-          {trend.length > 1 && <Sparkline points={trend} color={scoreColor} />}
         </div>
         <GeminiNote>{latest?.summary}</GeminiNote>
       </section>
 
-      <section className="flex flex-col gap-3 rounded-[32px] bg-white p-5">
-        <span className="font-code text-[13px] text-muted">02 · who can use this exit</span>
+      <section className="card-ring flex flex-col gap-3 rounded-[32px] bg-white p-5">
+        <span className="font-code text-[13px] text-muted">// who can use this exit</span>
         {groupScores.map((value, i) => (
           <div key={GROUPS[i]} className="flex items-center gap-2.5">
             <span className="w-[92px] text-[13px] text-muted">{GROUPS[i]}</span>
@@ -113,8 +111,8 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
       <div className="flex gap-2.5">
         {[
           { value: stats.audits, label: 'audits', color: '#4285F4' },
-          { value: stats.open, label: 'open hazards', color: '#B3261E' },
-          { value: stats.fixed, label: 'fixed', color: '#146C2E' },
+          { value: stats.open, label: 'open hazards', color: '#D96570' },
+          { value: stats.fixed, label: 'fixed', color: '#9B72CB' },
         ].map((stat) => (
           <div key={stat.label} className="flex flex-1 flex-col gap-1 border-t-2 pt-2" style={{ borderColor: stat.color }}>
             <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: stat.color }}>{stat.value}</span>

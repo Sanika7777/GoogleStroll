@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { relativeDay } from '../data/mobile';
 import type { AuditReportItem } from '../data/stations';
-import { CheckIcon, GEMINI_TINTS } from './icons';
+import { CheckIcon, GEMINI_ACCENTS } from './icons';
 
 interface ReportsTabProps {
   reports: AuditReportItem[];
@@ -14,11 +14,10 @@ interface ReportsTabProps {
 // Only steps Stroll can actually observe: posted, emailed, partly fixed (votes), fixed.
 const STAGES: Array<[label: string, bg: string, fg: string, bar: string]> = [
   ['Posted', '#F0F4F9', '#444746', '#4285F4'],
-  ['Sent', '#E8F0FE', '#0B57D0', '#FBBC04'],
-  ['In progress', '#FEF7E0', '#7A5900', '#EA4335'],
-  ['Fixed', '#E6F4EA', '#146C2E', '#34A853'],
+  ['Sent', '#E8F0FE', '#0B57D0', '#7B8CE8'],
+  ['In progress', '#F3EDFC', '#6B4FA0', '#9B72CB'],
+  ['Fixed', '#E6F4EA', '#146C2E', '#D96570'],
 ];
-const CARD_COLORS = GEMINI_TINTS.map((t) => t.bg);
 
 function stage(status: AuditReportItem['status']) {
   return { Draft: 0, Queued: 0, Submitted: 0, Sent: 1, Seen: 1, 'In progress': 2, Fixed: 3 }[status];
@@ -42,7 +41,7 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
         <h1 className="text-[40px] font-black leading-[1] tracking-[-1.5px]">My reports</h1>
       </header>
 
-      <section className="flex flex-col gap-5 rounded-[32px] bg-white p-5">
+      <section className="card-ring gemini-wash flex flex-col gap-5 rounded-[32px] p-5">
         <div className="flex items-center gap-3">
           <span className="google-ring flex h-14 w-14 items-center justify-center rounded-full">
             <span className="flex h-12 w-12 items-center justify-center rounded-full bg-white text-[17px] font-black text-primary">L{level}</span>
@@ -55,8 +54,8 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
         <div className="grid grid-cols-3 gap-3">
           {[
             { value: audits, label: 'audits', color: '#4285F4' },
-            { value: hazards, label: 'hazards', color: '#EA4335' },
-            { value: fixed, label: 'fixed', color: '#34A853' },
+            { value: hazards, label: 'hazards', color: '#D96570' },
+            { value: fixed, label: 'fixed', color: '#9B72CB' },
           ].map((s) => (
             <div key={s.label} className="flex flex-col gap-1 border-t-2 pt-2" style={{ borderColor: s.color }}>
               <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: s.color }}>{s.value}</span>
@@ -93,15 +92,15 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
       <div className="flex flex-col gap-3">
         {list.map((report, index) => {
           const st = stage(report.status);
-          const [chip, , fg] = STAGES[st];
+          const [chip, bg, fg] = STAGES[st];
           const n = report.hazards?.length ?? 0;
           const expanded = expandedId === report.id;
           return (
-            <article key={report.id} className="rounded-[28px]" style={{ background: CARD_COLORS[index % CARD_COLORS.length] }}>
+            <article key={report.id} className="card-ring rounded-[28px] bg-white">
               <button type="button" onClick={() => setExpandedId(expanded ? null : report.id)} aria-expanded={expanded} className="flex w-full flex-col gap-3 p-5 text-left">
                 <span className="flex w-full items-center justify-between">
-                  <span className="font-code text-[13px] text-[#444746]">{String(index + 1).padStart(2, '0')} · {relativeDay(report.recordedAt)}</span>
-                  <span className="rounded-full bg-white px-3 py-1 text-[12px] font-semibold" style={{ color: fg }}>{chip}</span>
+                  <span className="font-code text-[13px]" style={{ color: GEMINI_ACCENTS[index % 4] }}>// {String(index + 1).padStart(2, '0')} · {relativeDay(report.recordedAt)}</span>
+                  <span className="rounded-full px-3 py-1 text-[12px] font-semibold" style={{ background: bg, color: fg }}>{chip}</span>
                 </span>
                 <span className="flex items-end justify-between gap-3">
                   <span className="flex min-w-0 flex-col">
@@ -111,15 +110,15 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
                   {report.walkabilityScore !== undefined && <span className="text-[40px] font-black leading-none tracking-[-1.5px]">{report.walkabilityScore}</span>}
                 </span>
                 <span className="flex w-full gap-1" aria-hidden="true">
-                  {STAGES.map(([label, , , bar], i) => <span key={label} className="h-1.5 flex-1 rounded-full" style={{ background: i <= st ? bar : 'rgba(255,255,255,.7)' }} />)}
+                  {STAGES.map(([label, , , bar], i) => <span key={label} className="h-1.5 flex-1 rounded-full" style={{ background: i <= st ? bar : '#E9EEF6' }} />)}
                 </span>
                 <span className="flex w-full justify-between font-code text-[11px] text-[#444746]">{STAGES.map(([label]) => <span key={label}>{label}</span>)}</span>
               </button>
               {expanded && (
                 <div className="animate-sheet flex flex-col gap-3 px-5 pb-5">
-                  {report.summary && <p className="rounded-2xl bg-white/70 p-3 text-[13px] leading-[1.45]">{report.summary}</p>}
+                  {report.summary && <p className="rounded-2xl bg-ai-tint p-3 text-[13px] leading-[1.45]">{report.summary}</p>}
                   <div className="flex gap-2">
-                    <button type="button" onClick={() => onViewMap(report.stationId)} className="h-11 rounded-full bg-white px-4 text-[14px] font-semibold">View on map</button>
+                    <button type="button" onClick={() => onViewMap(report.stationId)} className="h-11 rounded-full border border-outline bg-white px-4 text-[14px] font-semibold text-primary">View on map</button>
                     <button type="button" onClick={() => onOpenComplaint(report)} className="h-11 flex-1 rounded-full bg-primary px-4 text-[14px] font-semibold text-white">{st === 0 ? 'Send complaint' : 'Complaint'}</button>
                   </div>
                   {report.mine && (

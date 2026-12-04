@@ -6,6 +6,7 @@ import { AutoText, BackIcon, CopyIcon, GeminiSpark, formatClip, formatWhen, seve
 
 interface ComplaintDialogProps {
   report: AuditReportItem;
+  onSent: () => void;
   onClose: () => void;
 }
 
@@ -45,7 +46,7 @@ function templateDraft(report: AuditReportItem, lang: Lang): ComplaintDraft {
   };
 }
 
-export function ComplaintDialog({ report, onClose }: ComplaintDialogProps) {
+export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProps) {
   const config = useConfig();
   const [lang, setLang] = useState<Lang>('en');
   const [recipient, setRecipient] = useState<Recipient>(report.recipient ?? 'PMC');
@@ -121,6 +122,7 @@ export function ComplaintDialog({ report, onClose }: ComplaintDialogProps) {
     const url = touch
       ? `mailto:?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`
       : `https://mail.google.com/mail/?view=cm&fs=1&su=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`;
+    onSent();
     window.open(url, touch ? '_self' : '_blank', 'noopener');
   }
 

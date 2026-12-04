@@ -83,6 +83,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
   const [isSaving, setIsSaving] = useState(false);
   const [runId, setRunId] = useState(0);
   const recordedAt = useRef(new Date());
+  const savedRef = useRef<AuditReportItem | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const viewfinderRef = useRef<HTMLVideoElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -310,6 +311,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
   }
 
   function retake() {
+    savedRef.current = null;
     setVideo(null);
     setAnalysis(null);
     setScreen('camera');
@@ -343,13 +345,20 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     };
   }
 
-  async function postToMap() {
+  // Save once, whether the user posts to the map or drafts the complaint first.
+  async function ensureSaved(): Promise<AuditReportItem | null> {
+    if (savedRef.current) return savedRef.current;
+    const report = createReport();
+    if (!report) return null;
+    savedRef.current = await onSaveReport(report);
+    return savedRef.current;
+  }
+
+  async function saveThen(next: (report: AuditReportItem) => void) {
     try {
-      const report = createReport();
-      if (!report) return;
       setIsSaving(true);
-      await onSaveReport(report);
-      onPostToMap();
+      const saved = await ensureSaved();
+      if (saved) next(saved);
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Check the findings and try again.');
     } finally {
@@ -357,14 +366,8 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     }
   }
 
-  function generateComplaint() {
-    try {
-      const report = createReport();
-      if (report) onGenerateComplaint(report);
-    } catch (validationError) {
-      setError(validationError instanceof Error ? validationError.message : 'Check the findings first.');
-    }
-  }
+  const postToMap = () => saveThen(() => onPostToMap());
+  const generateComplaint = () => saveThen(onGenerateComplaint);
 
   if (screen === 'analysis' && video) {
     return (
@@ -397,7 +400,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
         onChange={setAnalysis}
         onBack={retake}
         onPostToMap={() => void postToMap()}
-        onGenerateComplaint={generateComplaint}
+        onGenerateComplaint={() => void generateComplaint()}
       />
     );
   }

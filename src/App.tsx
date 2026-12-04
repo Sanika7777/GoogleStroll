@@ -1,164 +1,83 @@
+import type { User } from 'firebase/auth';
 import { useEffect, useMemo, useState } from 'react';
 import { BottomNav } from './components/BottomNav';
 import { ComplaintDialog } from './components/ComplaintDialog';
 import { ExitsTab } from './components/ExitsTab';
 import { HomeTab } from './components/HomeTab';
 import { MapTab } from './components/MapTab';
+import { ProfileSheet } from './components/ProfileSheet';
 import { RecordTab } from './components/RecordTab';
 import { ReportsTab } from './components/ReportsTab';
-import { AFFECTED_GROUPS } from './data/analysis';
-import { COMMUNITY_REPORTS, DEMO_REPORTS, mapReportsToHazards } from './data/demo';
-import { PUNE_METRO_EXITS, type AuditReportItem, type AuditReportStatus, type TabId } from './data/stations';
+import { api } from './data/api';
+import { mapReportsToHazards } from './data/demo';
+import { PUNE_METRO_EXITS, type AuditReportItem, type TabId } from './data/stations';
 
-const STORAGE_KEY = 'stroll_reports';
-const PREFERENCES_KEY = 'stroll_accessibility_preferences';
-const STATUSES: AuditReportStatus[] = ['Draft', 'Queued', 'Submitted', 'Sent', 'Seen', 'In progress', 'Fixed'];
-
-function isAuditReportItem(value: unknown): value is AuditReportItem {
-  if (!value || typeof value !== 'object') return false;
-  const report = value as Record<string, unknown>;
-  const validHazards =
-    report.hazards === undefined ||
-    (Array.isArray(report.hazards) &&
-      report.hazards.every((hazard) => {
-        if (!hazard || typeof hazard !== 'object') return false;
-        const finding = hazard as Record<string, unknown>;
-        return (
-          typeof finding.type === 'string' &&
-          typeof finding.severity === 'number' &&
-          typeof finding.timestamp_sec === 'number' &&
-          typeof finding.description === 'string' &&
-          Array.isArray(finding.affects) &&
-          finding.affects.every((group) => AFFECTED_GROUPS.includes(group as (typeof AFFECTED_GROUPS)[number]))
-        );
-      }));
-  return (
-    typeof report.id === 'string' &&
-    typeof report.stationId === 'string' &&
-    typeof report.stationName === 'string' &&
-    typeof report.exitLabel === 'string' &&
-    typeof report.line === 'string' &&
-    Array.isArray(report.focusAreas) &&
-    report.focusAreas.every((area) => typeof area === 'string') &&
-    typeof report.notes === 'string' &&
-    typeof report.createdAt === 'string' &&
-    STATUSES.includes(report.status as AuditReportStatus) &&
-    validHazards &&
-    (report.fixedHazardIds === undefined ||
-      (Array.isArray(report.fixedHazardIds) && report.fixedHazardIds.every((id) => typeof id === 'string'))) &&
-    (report.hazardConfirmations === undefined ||
-      (typeof report.hazardConfirmations === 'object' && report.hazardConfirmations !== null))
-  );
-}
-
-function readPreferences(): string[] {
-  try {
-    const raw = window.localStorage.getItem(PREFERENCES_KEY);
-    if (!raw) return ['wheelchair'];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : ['wheelchair'];
-  } catch {
-    return ['wheelchair'];
-  }
-}
-
-function splitHazardId(id: string): { reportId: string; hazardId: string; index: number } | null {
+function splitHazardId(id: string): { reportId: string; index: number } | null {
   const marker = id.lastIndexOf('-hazard-');
   if (marker < 1) return null;
   const index = Number(id.slice(marker + '-hazard-'.length));
-  if (!Number.isInteger(index) || index < 0) return null;
-  return { reportId: id.slice(0, marker), hazardId: id, index };
+  return Number.isInteger(index) && index >= 0 ? { reportId: id.slice(0, marker), index } : null;
 }
 
-export default function App() {
+export default function App({ user }: { user: User }) {
   const [activeTab, setActiveTab] = useState<TabId>('home');
   const [selectedStationId, setSelectedStationId] = useState<string>('civil-court-exit-b');
-  const [localReports, setLocalReports] = useState<AuditReportItem[]>([]);
-  const [reportsLoaded, setReportsLoaded] = useState(false);
-  const [storageWarning, setStorageWarning] = useState<string | null>(null);
-  const [preferences, setPreferences] = useState<string[]>(readPreferences);
+  const [serverReports, setServerReports] = useState<AuditReportItem[]>([]);
+  const [preferences, setPreferences] = useState<string[]>(['wheelchair']);
+  const [notice, setNotice] = useState<string | null>(null);
   const [complaintReport, setComplaintReport] = useState<AuditReportItem | null>(null);
+  const [showProfile, setShowProfile] = useState(false);
 
-  // `reports` = My reports (yours + sample); `mapReports` adds other commuters' sample incidents.
-  const { reports, mapReports } = useMemo(() => {
-    const overrides = new Map(localReports.filter((item) => item.isDemo).map((item) => [item.id, item]));
-    const withOverrides = (samples: AuditReportItem[]) => samples.map((sample) => overrides.get(sample.id) ?? sample);
-    const mine = [...localReports.filter((item) => !item.isDemo), ...withOverrides(DEMO_REPORTS)];
-    return { reports: mine, mapReports: [...mine, ...withOverrides(COMMUNITY_REPORTS)] };
-  }, [localReports]);
+  const myReports = useMemo(() => serverReports.filter((r) => r.mine), [serverReports]);
+  const mapReports = serverReports; // everyone's reports, newest first
   const hazards = useMemo(() => mapReportsToHazards(mapReports), [mapReports]);
 
+  function fail(error: unknown) {
+    setNotice(error instanceof Error ? error.message : 'Something went wrong. Please try again.');
+  }
+
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (Array.isArray(parsed)) setLocalReports(parsed.filter(isAuditReportItem));
-      }
-    } catch {
-      setStorageWarning('Browser storage is unavailable; new reports will only remain until this page is closed.');
-    } finally {
-      setReportsLoaded(true);
-    }
+    api<{ preferences: string[] }>('POST', '/api/me').then((me) => setPreferences(me.preferences)).catch(fail);
+    api<{ reports: AuditReportItem[] }>('GET', '/api/reports').then((r) => setServerReports(r.reports)).catch(fail);
   }, []);
 
   useEffect(() => {
-    if (!reportsLoaded || storageWarning) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(localReports));
-    } catch {
-      setStorageWarning('Browser storage is full or unavailable; new reports will only remain until this page is closed.');
-    }
-  }, [localReports, reportsLoaded, storageWarning]);
+    if (!notice) return;
+    const id = window.setTimeout(() => setNotice(null), 4500);
+    return () => window.clearTimeout(id);
+  }, [notice]);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
-    } catch {
-      setStorageWarning('Browser storage is unavailable; accessibility preferences will reset when this page is closed.');
-    }
-  }, [preferences]);
+  function replaceReport(report: AuditReportItem) {
+    setServerReports((current) => current.map((item) => (item.id === report.id ? report : item)));
+  }
 
   async function handleSaveReport(report: AuditReportItem): Promise<AuditReportItem> {
-    const saved = { ...report, isDemo: false, status: 'Submitted' as const };
-    setLocalReports((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+    const { report: saved } = await api<{ report: AuditReportItem }>('POST', '/api/reports', report);
+    setServerReports((current) => [saved, ...current]);
     return saved;
   }
 
   function handleDeleteReport(id: string) {
-    setLocalReports((current) => current.filter((item) => item.id !== id));
+    api('DELETE', `/api/reports/${id}`)
+      .then(() => setServerReports((current) => current.filter((item) => item.id !== id)))
+      .catch(fail);
   }
 
-  function updateReport(report: AuditReportItem) {
-    setLocalReports((current) => [report, ...current.filter((item) => item.id !== report.id)]);
-  }
-
-  function handleMarkHazardFixed(id: string) {
-    const parts = splitHazardId(id);
+  function vote(hazardId: string, kind: 'confirm' | 'fixed') {
+    const parts = splitHazardId(hazardId);
     const report = parts && mapReports.find((item) => item.id === parts.reportId);
-    if (!parts || !report || !report.hazards?.[parts.index]) return;
-    const fixedHazardIds = [...new Set([...(report.fixedHazardIds ?? []), id])];
-    const allFixed = report.hazards.every((_, index) =>
-      fixedHazardIds.includes(`${report.id}-hazard-${index}`),
-    );
-    updateReport({
-      ...report,
-      fixedHazardIds,
-      status: allFixed ? 'Fixed' : 'In progress',
-    });
+    if (!parts || !report?.hazards?.[parts.index]) return;
+    api<{ report: AuditReportItem }>('POST', `/api/reports/${report.id}/hazards/${parts.index}/${kind}`)
+      .then(({ report: updated }) => {
+        replaceReport(updated);
+        if (kind === 'fixed' && !updated.fixedHazardIds?.includes(hazardId)) setNotice('Thanks! It shows as fixed once one more person agrees.');
+      })
+      .catch(fail);
   }
 
-  function handleConfirmHazard(id: string) {
-    const parts = splitHazardId(id);
-    const report = parts && mapReports.find((item) => item.id === parts.reportId);
-    if (!parts || !report || !report.hazards?.[parts.index]) return;
-    updateReport({
-      ...report,
-      hazardConfirmations: {
-        ...report.hazardConfirmations,
-        [id]: (report.hazardConfirmations?.[id] ?? report.hazards[parts.index].confirmations ?? 0) + 1,
-      },
-    });
+  function handleComplaintSent(report: AuditReportItem) {
+    if (!report.mine || report.status !== 'Submitted') return;
+    api('POST', `/api/reports/${report.id}/sent`).then(() => replaceReport({ ...report, status: 'Sent' })).catch(fail);
   }
 
   function handleAuditStation(stationId: string) {
@@ -173,31 +92,32 @@ export default function App() {
 
   function handleReportExit(stationId: string) {
     const report = mapReports.find((item) => item.stationId === stationId && (item.hazards?.length ?? 0) > 0);
-    if (report) {
-      setComplaintReport(report);
-      return;
-    }
+    if (report) return setComplaintReport(report);
     handleAuditStation(stationId);
   }
 
   function togglePreference(id: string) {
-    setPreferences((current) => current.includes(id) ? current.filter((value) => value !== id) : [...current, id]);
+    const next = preferences.includes(id) ? preferences.filter((value) => value !== id) : [...preferences, id];
+    setPreferences(next);
+    api('PUT', '/api/me', { preferences: next }).catch(fail);
   }
 
   return (
     <div className="min-h-dvh bg-surface text-ink">
-      {storageWarning && activeTab !== 'record' && !complaintReport && (
-        <p role="status" className="fixed inset-x-4 top-[calc(var(--sat)+8px)] z-50 rounded-2xl bg-[#FEF7E0] px-4 py-3 text-[12px] leading-5 text-[#7A5900] shadow-[0_2px_6px_rgba(31,31,31,.15)]">{storageWarning}</p>
+      {notice && activeTab !== 'record' && (
+        <p role="status" className="fixed inset-x-4 top-[calc(var(--sat)+8px)] z-[70] rounded-2xl bg-[#FEF7E0] px-4 py-3 text-[13px] leading-5 text-[#7A5900] shadow-[0_2px_6px_rgba(31,31,31,.15)]">{notice}</p>
       )}
 
       {activeTab === 'home' && (
         <HomeTab
-          reports={reports}
+          user={user}
+          reports={mapReports}
           preferences={preferences}
           onTogglePreference={togglePreference}
           onAudit={handleAuditStation}
           onDetails={handleOpenExit}
           onSeeMap={() => setActiveTab('map')}
+          onOpenProfile={() => setShowProfile(true)}
         />
       )}
       {activeTab === 'record' && (
@@ -222,13 +142,13 @@ export default function App() {
           onSelectStation={setSelectedStationId}
           onAuditStation={handleAuditStation}
           onOpenExit={handleOpenExit}
-          onMarkFixed={handleMarkHazardFixed}
-          onConfirmHazard={handleConfirmHazard}
+          onMarkFixed={(id) => vote(id, 'fixed')}
+          onConfirmHazard={(id) => vote(id, 'confirm')}
         />
       )}
       {activeTab === 'reports' && (
         <ReportsTab
-          reports={reports}
+          reports={myReports}
           onDeleteReport={handleDeleteReport}
           onStartNewAudit={() => setActiveTab('record')}
           onOpenComplaint={setComplaintReport}
@@ -253,7 +173,10 @@ export default function App() {
       {activeTab !== 'record' && !complaintReport && (
         <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
       )}
-      {complaintReport && <ComplaintDialog report={complaintReport} onClose={() => setComplaintReport(null)} />}
+      {complaintReport && (
+        <ComplaintDialog report={complaintReport} onSent={() => handleComplaintSent(complaintReport)} onClose={() => setComplaintReport(null)} />
+      )}
+      {showProfile && <ProfileSheet user={user} reports={myReports} onClose={() => setShowProfile(false)} onError={fail} />}
     </div>
   );
 }

@@ -8,14 +8,16 @@ A phone-first web app for iPhone and Android, deployed as one Cloud Run service.
 
 | Screen | What happens |
 | --- | --- |
-| Home | Nearest exit score, Gemini summary, “I’m walking with” accessibility needs, exits near you |
+| Landing | Signed-out visitors see what Stroll does and “Continue with Google” |
+| Home | Your name, nearest exit by GPS, its score, Gemini summary, “I’m walking with” accessibility needs, exits near you |
 | Capture | Live rear camera, GPS lock, flash/torch, flip, 30 s limit with a four-colour progress ring, upload from gallery, voice note |
 | Analysing | Clip uploads straight to Cloud Storage; Gemini on Vertex AI watches it and returns hazards with timestamps |
 | Results | Walkability ring, frame thumbnails at each hazard timestamp, edit / “Not a hazard” review before posting |
 | Map | Google Maps with Advanced Markers, Purple and Aqua metro lines, severity pins, “Still broken” / “It’s fixed” voting, my-location |
 | Station exit | Per-exit score, 8-week trend, who-can-use-this-exit bars, audit and report actions |
 | Complaint | Gemini drafts subject, impact and requested action per language; tap to edit; Export PDF or Send via Gmail |
-| My reports | Footpath Guardian level, Sent → Seen → In progress → Fixed tracker |
+| My reports | Your saved reports and Guardian level; Posted → Sent → In progress → Fixed (fixed when you or two neighbours say so) |
+| Profile | Sign out, delete account and all reports |
 
 Installable to the home screen (web manifest + Apple touch icon). Camera, microphone and location are requested only when used.
 
@@ -30,7 +32,12 @@ flowchart LR
     Run -->|gs:// fileUri| Gemini[Gemini on Vertex AI]
     Gemini -->|JSON hazards + score| Run --> Phone
     Phone -->|Maps JS API + DEMO_MAP_ID| Maps[Google Maps Platform]
+    Phone -->|Google sign-in| Auth[Firebase Auth]
+    Phone -->|ID token + /api/reports| Run -->|Admin SDK| FS[(Firestore · asia-south1)]
 ```
+
+- **Accounts:** Google sign-in via Firebase Auth. Every API call carries the Firebase ID token; the server verifies it and is the only thing that reads or writes Firestore (`users/{uid}`, `reports/{id}`), so all validation lives in `server.ts` and client Firestore access stays denied. Firebase's sign-in pages are proxied at `/__/auth` so sign-in works on iPhone Safari.
+- **Shared map:** everyone's reports appear on the map with the author's first name. One “Still broken” / “It’s fixed” vote per person per hazard.
 
 - **Why signed uploads:** Cloud Run caps request bodies at 32 MB; phone clips go direct to Cloud Storage (limit 100 MB, 30 s).
 - **Why Vertex AI:** the Cloud Run service account authenticates automatically, so there is no Gemini API key to leak, and usage bills to the project's credits.

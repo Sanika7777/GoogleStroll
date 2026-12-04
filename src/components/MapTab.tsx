@@ -298,7 +298,7 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
               <span className="text-[12px] text-muted">{selected.confirmations} confirmation{selected.confirmations === 1 ? '' : 's'} · {relativeDay(selected.recordedAt)}</span>
             </div>
             <h2 className="text-[19px] font-semibold leading-6">{selected.type}</h2>
-            <p className="text-[13px] text-muted">{selected.stationName} · {selected.exitLabel.split(' · ')[0]} · seen at {formatClip(selected.timestampSeconds)} in clip</p>
+            <p className="text-[13px] text-muted">{selected.stationName} · {selected.exitLabel.split(' · ')[0]} · seen at {formatClip(selected.timestampSeconds)} in clip · {selected.reportedBy}</p>
             <div className="flex items-center gap-2">
               <button
                 type="button"

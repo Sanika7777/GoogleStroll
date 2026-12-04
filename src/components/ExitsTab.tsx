@@ -1,5 +1,5 @@
 import { AFFECTED_GROUPS } from '../data/analysis';
-import { EXIT_SNAPSHOTS, relativeDay, snapshotFor } from '../data/mobile';
+import { relativeDay } from '../data/mobile';
 import { METRO_STATIONS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
 import { BackIcon, GeminiNote, tone } from './icons';
 
@@ -32,22 +32,19 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
   const siblings = stations.filter((s) => s.stationName === exit.stationName).sort((a, b) => a.exitLabel.localeCompare(b.exitLabel));
   const lines = new Set(siblings.map((s) => s.line));
   const station = METRO_STATIONS.find((s) => s.name === exit.stationName);
-  const snap = snapshotFor(exit.id);
-  const hasSnap = EXIT_SNAPSHOTS.some((s) => s.id === exit.id);
-  // Your own audit wins; for exits without a scorecard, fall back to sample community reports.
-  const latest = reports.find((r) => r.stationId === exit.id && (!r.isDemo || !hasSnap));
-  const audited = hasSnap || Boolean(latest);
-  const score = latest?.walkabilityScore ?? snap.walkabilityScore;
+  const exitReports = reports.filter((r) => r.stationId === exit.id); // newest first
+  const latest = exitReports[0];
+  const audited = Boolean(latest);
+  const score = latest?.walkabilityScore ?? 0;
+  const trend = exitReports.slice(0, 8).map((r) => r.walkabilityScore ?? 0).reverse();
   const open = latest ? (latest.hazards ?? []).filter((_, i) => !latest.fixedHazardIds?.includes(`${latest.id}-hazard-${i}`)) : [];
-  // Without history, derive per-group scores from the open hazards that affect each group.
-  const groupScores = hasSnap ? snap.groupScores : AFFECTED_GROUPS.map((g) => Math.max(5, score - open.filter((h) => h.affects.includes(g)).reduce((n, h) => n + h.severity * 4, 0)));
-  const stats = hasSnap
-    ? { audits: snap.audits, open: snap.openHazards, fixed: snap.fixed }
-    : { audits: latest ? 1 : 0, open: open.length, fixed: latest?.fixedHazardIds?.length ?? 0 };
+  // Per-group scores: the latest score minus the open hazards that affect each group.
+  const groupScores = AFFECTED_GROUPS.map((g) => Math.max(5, score - open.filter((h) => h.affects.includes(g)).reduce((n, h) => n + h.severity * 4, 0)));
+  const stats = { audits: exitReports.length, open: open.length, fixed: exitReports.reduce((n, r) => n + (r.fixedHazardIds?.length ?? 0), 0) };
   const exitName = exit.exitLabel.split(' · ')[0];
   const t = tone(score);
   const scoreColor = score >= 70 ? '#146C2E' : score >= 40 ? '#B06000' : '#B3261E';
-  const delta = snap.trend[snap.trend.length - 1] - snap.trend[0];
+  const delta = trend[trend.length - 1] - trend[0];
   const auditLabel = /^exit /i.test(exitName) ? `Audit exit ${shortExit(exit.exitLabel)}` : `Audit ${exitName.toLowerCase()}`;
 
   return (
@@ -95,11 +92,11 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
               <span className="text-[48px] font-bold leading-none" style={{ color: scoreColor }}>{score}</span>
               <span className="text-[15px] text-muted">/100 · {t.word}</span>
             </span>
-            <span className="text-[13px] text-muted">{hasSnap ? `${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)} in 8 weeks` : `From ${stats.audits} audit · ${relativeDay(latest?.recordedAt)}`}</span>
+            <span className="text-[13px] text-muted">{trend.length > 1 ? `${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)} over the last ${trend.length} audits` : `From 1 audit · ${relativeDay(latest?.recordedAt)}`}</span>
           </div>
-          {hasSnap && <Sparkline points={snap.trend} color={scoreColor} />}
+          {trend.length > 1 && <Sparkline points={trend} color={scoreColor} />}
         </div>
-        <GeminiNote>{latest?.summary ?? snap.summary}</GeminiNote>
+        <GeminiNote>{latest?.summary}</GeminiNote>
       </section>
 
       <section className="flex flex-col gap-3 rounded-3xl bg-white px-[18px] py-4">

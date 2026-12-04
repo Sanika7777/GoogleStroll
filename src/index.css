@@ -125,3 +125,16 @@
 .map-city .st { padding: 2px; }
 .map-city .st-disc { width: 10px !important; height: 10px !important; }
 .map-city .st-m, .map-city .st-badge { display: none; }
+
+/* Landing: bobbing stickers and the two-way word strip. */
+@keyframes sticker-bob {
+  0%, 100% { transform: translateY(0) rotate(var(--r, 0deg)); }
+  50% { transform: translateY(-8px) rotate(calc(var(--r, 0deg) * -1)); }
+}
+.sticker-bob { animation: sticker-bob 3.4s ease-in-out infinite; }
+@keyframes marquee { to { transform: translateX(-50%); } }
+.marquee { animation: marquee 26s linear infinite; }
+.marquee-rev { animation-direction: reverse; }
+@media (prefers-reduced-motion: reduce) {
+  .sticker-bob, .marquee { animation: none; }
+}

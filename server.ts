@@ -1,28 +1,25 @@
 import { GoogleGenAI } from '@google/genai';
 import { Storage } from '@google-cloud/storage';
 import dotenv from 'dotenv';
-import express, { type ErrorRequestHandler } from 'express';
-import multer from 'multer';
-import { randomUUID } from 'node:crypto';
+import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from 'express';
+import { initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { AggregateField, FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { existsSync } from 'node:fs';
-import { readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  ALLOWED_VIDEO_TYPES,
-  MAX_VIDEO_DURATION_SECONDS,
-  MAX_VIDEO_SIZE_BYTES,
-  validateAnalysisResult,
-} from './src/data/analysis.js';
+import { AFFECTED_GROUPS, MAX_VIDEO_DURATION_SECONDS, MAX_VIDEO_SIZE_BYTES, validateAnalysisResult } from './src/data/analysis.js';
+import { PUNE_METRO_EXITS, type AuditReportItem } from './src/data/stations.js';
 import { getVideoDurationSeconds } from './src/data/video.js';
-import { PUNE_METRO_EXITS } from './src/data/stations.js';
-import { getSupabaseClient } from './src/server/supabase.js';
 
 dotenv.config();
+// A stray rejection inside a Google client library must not take the whole server down.
+process.on('unhandledRejection', (error) => console.error('Unhandled rejection.', error));
 
+const gcpProject = process.env.GOOGLE_CLOUD_PROJECT?.trim();
 const app = express();
-app.set('trust proxy', true); // Cloud Run sits behind Google's front end; use the real client IP for rate limits.
+app.set('trust proxy', true); // Cloud Run sits behind Google's front end.
 app.disable('x-powered-by');
 app.use(express.json({ limit: '128kb' }));
 app.use((_request, response, next) => {
@@ -32,433 +29,260 @@ app.use((_request, response, next) => {
   next();
 });
 const port = Number(process.env.PORT ?? process.env.API_PORT ?? 3001);
-const analysisRequests = new Map<string, number[]>();
-const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
-const RATE_LIMIT_REQUESTS = 30; // per IP per window, shared by upload + analyse + complaint calls
-const auditUploads = multer({
-  storage: multer.diskStorage({
-    destination: tmpdir(),
-    filename: (_request, _file, callback) =>
-      callback(null, `${randomUUID()}.upload`),
-  }),
-  limits: { fileSize: MAX_VIDEO_SIZE_BYTES, files: 1, fields: 12, fieldSize: 128 * 1024 },
-});
 
-function respondError(
-  response: express.Response,
-  status: number,
-  code: string,
-  message: string,
-) {
+function respondError(response: Response, status: number, code: string, message: string) {
   response.status(status).json({ error: { code, message } });
 }
 
-async function removeTemporaryFile(filePath: string) {
-  try {
-    await rm(filePath, { force: true });
-  } catch {
-    console.error('Could not remove temporary upload.');
-  }
-}
-
-async function removeStoredVideo(
-  supabase: NonNullable<ReturnType<typeof getSupabaseClient>>,
-  videoPath: string,
-) {
-  const { error } = await supabase.storage.from('videos').remove([videoPath]);
-  if (error) console.error('Could not remove an incomplete audit video.');
-}
+/** Express 4 doesn't catch async errors; route them to the error handler. */
+const route = (handler: (request: Request, response: Response) => Promise<unknown>) =>
+  (request: Request, response: Response, next: NextFunction) => void handler(request, response).catch(next);
 
 function isAllowedVideoSignature(buffer: Buffer, mimeType: string): boolean {
   if (mimeType === 'video/webm') {
     return buffer.length >= 4 && buffer.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
   }
-
-  return (
-    (mimeType === 'video/mp4' || mimeType === 'video/quicktime') &&
-    buffer.length >= 12 &&
-    buffer.toString('ascii', 4, 8) === 'ftyp'
-  );
+  return (mimeType === 'video/mp4' || mimeType === 'video/quicktime') && buffer.length >= 12 && buffer.toString('ascii', 4, 8) === 'ftyp';
 }
 
-function analysisRateLimit(
-  request: express.Request,
-  response: express.Response,
-  next: express.NextFunction,
-) {
-  const now = Date.now();
-  const clientKey = request.ip ?? request.socket.remoteAddress ?? 'unknown';
-  const recentRequests = (analysisRequests.get(clientKey) ?? []).filter(
-    (timestamp) => now - timestamp < RATE_LIMIT_WINDOW_MS,
-  );
+/* ───────────── Accounts: Firebase Auth (Google sign-in) + Firestore ─────────────
+ * The browser signs in with Firebase and sends its ID token; only this server touches
+ * Firestore (Admin SDK), so all validation lives here and client access stays denied. */
+const firebaseEnabled = Boolean(gcpProject && process.env.FIREBASE_API_KEY?.trim());
+if (gcpProject) initializeApp({ projectId: gcpProject });
+const db = gcpProject ? getFirestore() : null;
 
-  if (recentRequests.length >= RATE_LIMIT_REQUESTS) {
-    response.status(429).json({
-      error: {
-        code: 'RATE_LIMITED',
-        message: 'Too many analysis requests. Please try again later.',
-      },
-    });
-    return;
+interface SignedInUser { uid: string; name: string; email: string; picture: string }
+type AuthedRequest = Request & { user: SignedInUser };
+
+async function requireUser(request: Request, response: Response, next: NextFunction) {
+  const token = request.headers.authorization?.match(/^Bearer (.+)$/)?.[1];
+  if (!token || !firebaseEnabled) return respondError(response, 401, 'SIGN_IN_REQUIRED', 'Please sign in again.');
+  try {
+    const decoded = await getAuth().verifyIdToken(token);
+    (request as AuthedRequest).user = { uid: decoded.uid, name: decoded.name ?? '', email: decoded.email ?? '', picture: decoded.picture ?? '' };
+    next();
+  } catch {
+    respondError(response, 401, 'SIGN_IN_REQUIRED', 'Your session expired. Please sign in again.');
   }
+}
+const userOf = (request: Request) => (request as AuthedRequest).user;
 
-  recentRequests.push(now);
-  analysisRequests.set(clientKey, recentRequests);
+// ponytail: in-memory per-user limit, per instance (max 3); move to Firestore counters if abuse appears.
+const recentRequests = new Map<string, number[]>();
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const RATE_LIMIT_REQUESTS = 30; // per user per window, shared by upload, analyse, complaint and new reports
+function rateLimit(request: Request, response: Response, next: NextFunction) {
+  const now = Date.now();
+  const key = userOf(request).uid;
+  const recent = (recentRequests.get(key) ?? []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= RATE_LIMIT_REQUESTS) return respondError(response, 429, 'RATE_LIMITED', 'Too many requests. Please try again in a few minutes.');
+  recent.push(now);
+  recentRequests.set(key, recent);
   next();
 }
 
 app.get('/api/health', (_request, response) => {
-  response.json({
-    status: 'ok',
-    supabaseConfigured: Boolean(getSupabaseClient()),
-  });
+  response.json({ status: 'ok' });
 });
 
-app.get('/api/stations', async (_request, response) => {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    response.json({ stations: PUNE_METRO_EXITS, source: 'fallback' });
-    return;
+// Firebase's sign-in helper pages, served from our own origin so sign-in works on
+// iPhone Safari (which blocks the cross-site storage the default flow needs).
+app.get(['/__/auth/*', '/__/firebase/*'], route(async (request, response) => {
+  if (!gcpProject) return respondError(response, 404, 'NOT_FOUND', 'Not found.');
+  const upstream = await fetch(`https://${gcpProject}.firebaseapp.com${request.originalUrl}`);
+  response.status(upstream.status);
+  for (const header of ['content-type', 'cache-control']) {
+    const value = upstream.headers.get(header);
+    if (value) response.setHeader(header, value);
   }
+  response.send(Buffer.from(await upstream.arrayBuffer()));
+}));
 
-  const { data, error } = await supabase
-    .from('stations')
-    .select('id, name, exit_label, line, neighborhood, lat, lng')
-    .order('name');
+/* Profile: created on first sign-in, preferences follow the user across devices. */
+app.post('/api/me', requireUser, route(async (request, response) => {
+  const user = userOf(request);
+  const ref = db!.collection('users').doc(user.uid);
+  const snapshot = await ref.get();
+  const now = new Date().toISOString();
+  await ref.set({ name: user.name, email: user.email, picture: user.picture, lastSeenAt: now, ...(snapshot.exists ? {} : { createdAt: now, preferences: ['wheelchair'] }) }, { merge: true });
+  const preferences = snapshot.exists ? snapshot.get('preferences') : ['wheelchair'];
+  response.json({ preferences: Array.isArray(preferences) ? preferences : ['wheelchair'] });
+}));
 
-  if (error || !data) {
-    console.error('Could not load station records from Supabase.');
-    response.json({ stations: PUNE_METRO_EXITS, source: 'fallback' });
-    return;
+app.put('/api/me', requireUser, route(async (request, response) => {
+  const preferences = request.body?.preferences;
+  if (!Array.isArray(preferences) || !preferences.every((p) => AFFECTED_GROUPS.includes(p))) {
+    return respondError(response, 400, 'INVALID_PREFERENCES', 'Preferences are invalid.');
   }
+  await db!.collection('users').doc(userOf(request).uid).set({ preferences: [...new Set(preferences)] }, { merge: true });
+  response.json({ ok: true });
+}));
 
-  response.json({
-    stations: data.map((station) => ({
-      id: station.id,
-      stationName: station.name,
-      exitLabel: station.exit_label,
-      line: station.line,
-      neighborhood: station.neighborhood ?? '',
-      lat: station.lat,
-      lng: station.lng,
-    })),
-    source: 'database',
-  });
-});
+app.delete('/api/me', requireUser, route(async (request, response) => {
+  const { uid } = userOf(request);
+  const mine = await db!.collection('reports').where('uid', '==', uid).get();
+  const batch = db!.batch();
+  mine.docs.forEach((doc) => batch.delete(doc.ref));
+  batch.delete(db!.collection('users').doc(uid));
+  await batch.commit();
+  await getAuth().deleteUser(uid);
+  response.json({ ok: true });
+}));
 
-app.get('/api/audits', async (_request, response) => {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    respondError(
-      response,
-      503,
-      'SUPABASE_NOT_CONFIGURED',
-      'Audit storage is unavailable until Supabase is configured on the server.',
+/* Reports: everyone's audits power the shared map; each person sees their own under My reports. */
+interface StoredReport {
+  uid: string;
+  authorName: string;
+  stationId: string;
+  stationName: string;
+  exitLabel: string;
+  line: string;
+  focusAreas: string[];
+  notes: string;
+  createdAt: string;
+  recordedAt: string;
+  clipDurationSeconds: number;
+  status: 'Submitted' | 'Sent';
+  recipient: 'PMC' | 'Maha Metro';
+  walkabilityScore: number;
+  summary: string;
+  hazards: AuditReportItem['hazards'];
+  lat: number;
+  lng: number;
+  hazardCount: number; // for the landing page's hazard total (Firestore sum aggregation)
+  confirmedBy?: Record<string, string[]>;
+  fixedBy?: Record<string, string[]>;
+}
+
+const FIXED_VOTES_NEEDED = 2; // a hazard is fixed when its reporter says so, or two other people do
+
+function toClient(id: string, report: StoredReport, viewer: string): AuditReportItem & { mine: boolean; authorName: string } {
+  const hazards = report.hazards ?? [];
+  const fixedHazardIds = hazards
+    .map((_, i) => report.fixedBy?.[i] ?? [])
+    .flatMap((votes, i) => (votes.includes(report.uid) || votes.length >= FIXED_VOTES_NEEDED ? [`${id}-hazard-${i}`] : []));
+  const status = hazards.length && fixedHazardIds.length === hazards.length ? 'Fixed' : fixedHazardIds.length ? 'In progress' : report.status;
+  const { uid, confirmedBy, fixedBy, hazardCount: _count, ...rest } = report;
+  return {
+    ...rest,
+    id,
+    status,
+    fixedHazardIds,
+    hazards: hazards.map((hazard, i) => ({ ...hazard, confirmations: confirmedBy?.[i]?.length ?? 0 })),
+    mine: uid === viewer,
+  };
+}
+
+// Public totals for the landing page. Cached for a minute so page views cost ~nothing.
+let statsCache: { at: number; body: { audits: number; hazards: number; guardians: number } } | null = null;
+app.get('/api/stats', route(async (_request, response) => {
+  if (!db) return response.json({ audits: 0, hazards: 0, guardians: 0 });
+  if (!statsCache || Date.now() - statsCache.at > 60_000) {
+    const [reports, users] = await Promise.all([
+      db.collection('reports').aggregate({ audits: AggregateField.count(), hazards: AggregateField.sum('hazardCount') }).get(),
+      db.collection('users').count().get(),
+    ]);
+    statsCache = { at: Date.now(), body: { audits: reports.data().audits, hazards: reports.data().hazards ?? 0, guardians: users.data().count } };
+  }
+  response.setHeader('Cache-Control', 'public, max-age=60');
+  response.json(statsCache.body);
+}));
+
+app.get('/api/reports', requireUser, route(async (request, response) => {
+  // ponytail: newest 300 reports to every client; page by map bounds past a few thousand.
+  const snapshot = await db!.collection('reports').orderBy('createdAt', 'desc').limit(300).get();
+  const viewer = userOf(request).uid;
+  response.json({ reports: snapshot.docs.map((doc) => toClient(doc.id, doc.data() as StoredReport, viewer)) });
+}));
+
+app.post('/api/reports', requireUser, rateLimit, route(async (request, response) => {
+  const body = request.body ?? {};
+  const station = PUNE_METRO_EXITS.find((exit) => exit.id === body.stationId);
+  const duration = Number(body.clipDurationSeconds);
+  const lat = Number(body.lat ?? station?.lat);
+  const lng = Number(body.lng ?? station?.lng);
+  const recordedAt = new Date(typeof body.recordedAt === 'string' ? body.recordedAt : Date.now());
+  const focusAreas = Array.isArray(body.focusAreas) ? body.focusAreas.filter((a: unknown) => AFFECTED_GROUPS.includes(a as never)) : [];
+  if (
+    !station ||
+    !(duration > 0 && duration <= MAX_VIDEO_DURATION_SECONDS + 0.5) ||
+    !(Math.abs(lat) <= 90 && Math.abs(lng) <= 180) ||
+    Number.isNaN(recordedAt.getTime()) ||
+    (body.notes !== undefined && (typeof body.notes !== 'string' || body.notes.length > 500))
+  ) {
+    return respondError(response, 400, 'INVALID_REPORT', 'The report details are invalid.');
+  }
+  let findings: ReturnType<typeof validateAnalysisResult>;
+  try {
+    findings = validateAnalysisResult(
+      { is_footpath_video: true, walkability_score: body.walkabilityScore, summary: body.summary, hazards: body.hazards },
+      Math.ceil(duration),
     );
-    return;
+  } catch (error) {
+    return respondError(response, 400, 'INVALID_FINDINGS', error instanceof Error ? error.message : 'The findings are invalid.');
   }
+  const user = userOf(request);
+  const report: StoredReport = {
+    uid: user.uid,
+    authorName: user.name.split(' ')[0] || 'A commuter',
+    stationId: station.id,
+    stationName: station.stationName,
+    exitLabel: station.exitLabel,
+    line: station.line,
+    focusAreas,
+    notes: body.notes ?? '',
+    createdAt: new Date().toISOString(),
+    recordedAt: recordedAt.toISOString(),
+    clipDurationSeconds: duration,
+    status: 'Submitted',
+    recipient: body.recipient === 'Maha Metro' ? 'Maha Metro' : 'PMC',
+    walkabilityScore: findings.walkability_score,
+    summary: findings.summary,
+    hazards: findings.hazards.map(({ confirmations: _ignored, ...hazard }) => hazard),
+    hazardCount: findings.hazards.length,
+    lat,
+    lng,
+  };
+  const ref = await db!.collection('reports').add(report);
+  response.status(201).json({ report: toClient(ref.id, report, user.uid) });
+}));
 
-  const { data, error } = await supabase
-    .from('audits')
-    .select(
-      'id, station_id, station_name, exit_label, line, lat, lng, walkability_score, summary, focus_areas, recorded_at, created_at, status, hazards(id, type, severity, timestamp_sec, description, affects, confirmations, status, created_at)',
-    )
-    .order('created_at', { ascending: false })
-    .limit(100);
+app.delete('/api/reports/:id', requireUser, route(async (request, response) => {
+  const ref = db!.collection('reports').doc(request.params.id);
+  const snapshot = await ref.get();
+  if (!snapshot.exists || snapshot.get('uid') !== userOf(request).uid) return respondError(response, 404, 'NOT_FOUND', 'Report not found.');
+  await ref.delete();
+  response.json({ ok: true });
+}));
 
-  if (error) {
-    console.error('Could not load audit records from Supabase.');
-    respondError(response, 502, 'AUDITS_UNAVAILABLE', 'Reports could not be loaded.');
-    return;
+// The reporter marks a report as sent after the complaint email goes out.
+app.post('/api/reports/:id/sent', requireUser, route(async (request, response) => {
+  const ref = db!.collection('reports').doc(request.params.id);
+  const snapshot = await ref.get();
+  if (!snapshot.exists || snapshot.get('uid') !== userOf(request).uid) return respondError(response, 404, 'NOT_FOUND', 'Report not found.');
+  await ref.update({ status: 'Sent' });
+  response.json({ ok: true });
+}));
+
+// "Still broken" / "It's fixed" — one vote per person per hazard.
+app.post('/api/reports/:id/hazards/:index/:vote(confirm|fixed)', requireUser, route(async (request, response) => {
+  const ref = db!.collection('reports').doc(request.params.id);
+  const snapshot = await ref.get();
+  const index = Number(request.params.index);
+  if (!snapshot.exists || !Number.isInteger(index) || index < 0 || index >= (snapshot.get('hazards')?.length ?? 0)) {
+    return respondError(response, 404, 'NOT_FOUND', 'Hazard not found.');
   }
-
-  response.json({ audits: data ?? [] });
-});
-
-app.get('/api/hazards', async (_request, response) => {
-  const supabase = getSupabaseClient();
-  if (!supabase) {
-    respondError(
-      response,
-      503,
-      'SUPABASE_NOT_CONFIGURED',
-      'Hazard data is unavailable until Supabase is configured on the server.',
-    );
-    return;
-  }
-
-  const { data, error } = await supabase
-    .from('hazards')
-    .select(
-      'id, audit_id, type, severity, timestamp_sec, description, affects, lat, lng, confirmations, status, created_at, audit:audits(station_id, station_name, exit_label, line, created_at)',
-    )
-    .order('created_at', { ascending: false })
-    .limit(500);
-
-  if (error) {
-    console.error('Could not load hazard records from Supabase.');
-    respondError(response, 502, 'HAZARDS_UNAVAILABLE', 'Hazards could not be loaded.');
-    return;
-  }
-
-  response.json({ hazards: data ?? [] });
-});
-
-app.post(
-  '/api/audits',
-  analysisRateLimit,
-  auditUploads.single('video'),
-  async (request, response) => {
-    const upload = request.file;
-    if (!upload) {
-      respondError(response, 400, 'VIDEO_REQUIRED', 'Attach a video to submit the audit.');
-      return;
-    }
-
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      await removeTemporaryFile(upload.path);
-      respondError(
-        response,
-        503,
-        'SUPABASE_NOT_CONFIGURED',
-        'Audit storage is unavailable until Supabase is configured on the server.',
-      );
-      return;
-    }
-
-    let uploadedVideoPath: string | undefined;
-    try {
-      const fileBuffer = await readFile(upload.path);
-      const mimeType = upload.mimetype;
-      if (
-        !ALLOWED_VIDEO_TYPES.includes(
-          mimeType as (typeof ALLOWED_VIDEO_TYPES)[number],
-        ) ||
-        !isAllowedVideoSignature(fileBuffer, mimeType)
-      ) {
-        respondError(
-          response,
-          400,
-          'INVALID_VIDEO_FILE',
-          'The uploaded file is not a valid MP4, MOV, or WebM video.',
-        );
-        return;
-      }
-
-      const durationSeconds = getVideoDurationSeconds(fileBuffer, mimeType);
-      if (
-        !durationSeconds ||
-        durationSeconds > MAX_VIDEO_DURATION_SECONDS
-      ) {
-        respondError(
-          response,
-          400,
-          'INVALID_VIDEO_DURATION',
-          'Video duration could not be verified or exceeds the 30-second limit.',
-        );
-        return;
-      }
-
-      let findings: ReturnType<typeof validateAnalysisResult>;
-      try {
-        const analysis = JSON.parse(request.body.analysis ?? '');
-        findings = validateAnalysisResult(analysis, durationSeconds);
-      } catch {
-        respondError(
-          response,
-          400,
-          'INVALID_ANALYSIS',
-          'Reviewed findings are missing or invalid.',
-        );
-        return;
-      }
-
-      let focusAreas: unknown;
-      try {
-        focusAreas = JSON.parse(request.body.focusAreas ?? '[]');
-      } catch {
-        respondError(response, 400, 'INVALID_FOCUS_AREAS', 'Audit focus areas are invalid.');
-        return;
-      }
-      if (
-        !Array.isArray(focusAreas) ||
-        focusAreas.length > 20 ||
-        !focusAreas.every(
-          (area) => typeof area === 'string' && area.length <= 100,
-        )
-      ) {
-        respondError(response, 400, 'INVALID_FOCUS_AREAS', 'Audit focus areas are invalid.');
-        return;
-      }
-
-      const stationId =
-        typeof request.body.stationId === 'string' &&
-        request.body.stationId.length > 0
-          ? request.body.stationId
-          : null;
-      const stationName =
-        typeof request.body.stationName === 'string'
-          ? request.body.stationName.trim()
-          : '';
-      const exitLabel =
-        typeof request.body.exitLabel === 'string'
-          ? request.body.exitLabel.trim()
-          : '';
-      const line =
-        typeof request.body.line === 'string' ? request.body.line.trim() : '';
-      const notes =
-        typeof request.body.notes === 'string' ? request.body.notes.trim() : '';
-      const lat =
-        request.body.lat === undefined || request.body.lat === ''
-          ? null
-          : Number(request.body.lat);
-      const lng =
-        request.body.lng === undefined || request.body.lng === ''
-          ? null
-          : Number(request.body.lng);
-
-      if (
-        !stationName ||
-        stationName.length > 150 ||
-        !exitLabel ||
-        exitLabel.length > 200 ||
-        !line ||
-        line.length > 80 ||
-        notes.length > 2000 ||
-        (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) ||
-        (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) ||
-        (lat === null) !== (lng === null)
-      ) {
-        respondError(response, 400, 'INVALID_AUDIT', 'Audit details are invalid.');
-        return;
-      }
-
-      const extension =
-        mimeType === 'video/quicktime'
-          ? 'mov'
-          : mimeType === 'video/webm'
-            ? 'webm'
-            : 'mp4';
-      const videoPath = `${randomUUID()}/video.${extension}`;
-      const { error: storageError } = await supabase.storage
-        .from('videos')
-        .upload(videoPath, fileBuffer, {
-          contentType: mimeType,
-          upsert: false,
-        });
-
-      if (storageError) {
-        console.error('Could not store audit video in Supabase Storage.');
-        respondError(response, 502, 'VIDEO_STORAGE_FAILED', 'The video could not be saved.');
-        return;
-      }
-      uploadedVideoPath = videoPath;
-
-      let linkedStationId: string | null = null;
-      if (stationId) {
-        const { data: station, error: stationError } = await supabase
-          .from('stations')
-          .select('id')
-          .eq('id', stationId)
-          .maybeSingle();
-        if (stationError) {
-          await removeStoredVideo(supabase, videoPath);
-          uploadedVideoPath = undefined;
-          console.error('Could not verify the selected station.');
-          respondError(response, 502, 'STATION_LOOKUP_FAILED', 'The station could not be verified.');
-          return;
-        }
-        linkedStationId = station?.id ?? null;
-      }
-
-      const { data: audit, error: auditError } = await supabase
-        .from('audits')
-        .insert({
-          station_id: linkedStationId,
-          station_name: stationName,
-          exit_label: exitLabel,
-          line,
-          video_path: videoPath,
-          lat,
-          lng,
-          walkability_score: findings.walkability_score,
-          summary: findings.summary,
-          focus_areas: focusAreas,
-          notes,
-          status: 'Draft',
-        })
-        .select('id, created_at, recorded_at, lat, lng')
-        .single();
-
-      if (auditError || !audit) {
-        await removeStoredVideo(supabase, videoPath);
-        uploadedVideoPath = undefined;
-        console.error('Could not save audit metadata to Supabase.');
-        respondError(response, 502, 'AUDIT_SAVE_FAILED', 'The report could not be saved.');
-        return;
-      }
-
-      const hazards = findings.hazards.map((hazard) => ({
-        audit_id: audit.id,
-        type: hazard.type,
-        severity: hazard.severity,
-        timestamp_sec: hazard.timestamp_sec,
-        description: hazard.description,
-        affects: hazard.affects,
-        lat,
-        lng,
-      }));
-
-      if (hazards.length > 0) {
-        const { error: hazardError } = await supabase
-          .from('hazards')
-          .insert(hazards);
-        if (hazardError) {
-          const { error: rollbackError } = await supabase
-            .from('audits')
-            .delete()
-            .eq('id', audit.id);
-          if (rollbackError) console.error('Could not roll back incomplete audit metadata.');
-          await removeStoredVideo(supabase, videoPath);
-          uploadedVideoPath = undefined;
-          console.error('Could not save audit hazards to Supabase.');
-          respondError(response, 502, 'HAZARD_SAVE_FAILED', 'The findings could not be saved.');
-          return;
-        }
-      }
-
-      uploadedVideoPath = undefined;
-      response.status(201).json({
-        audit: {
-          ...audit,
-          station_id: linkedStationId,
-          station_name: stationName,
-          exit_label: exitLabel,
-          line,
-          walkability_score: findings.walkability_score,
-          summary: findings.summary,
-          focus_areas: focusAreas,
-          notes,
-          status: 'Draft',
-          hazards,
-        },
-      });
-    } catch {
-      if (uploadedVideoPath) await removeStoredVideo(supabase, uploadedVideoPath);
-      console.error('Could not process audit submission.');
-      respondError(response, 500, 'AUDIT_SUBMISSION_FAILED', 'The report could not be saved.');
-    } finally {
-      await removeTemporaryFile(upload.path);
-    }
-  },
-);
+  const field = request.params.vote === 'confirm' ? 'confirmedBy' : 'fixedBy';
+  await ref.update({ [`${field}.${index}`]: FieldValue.arrayUnion(userOf(request).uid) });
+  const updated = await ref.get();
+  response.json({ report: toClient(updated.id, updated.data() as StoredReport, userOf(request).uid) });
+}));
 
 /* ───────────── Gemini on Vertex AI + Cloud Storage ─────────────
  * On Cloud Run the service account authenticates automatically (ADC), so no API
  * key is stored anywhere and usage bills to the project's credits.
  * Locally: `gcloud auth application-default login` and set the same env vars. */
-const gcpProject = process.env.GOOGLE_CLOUD_PROJECT?.trim();
 const gcpLocation = process.env.GOOGLE_CLOUD_LOCATION?.trim() || 'global';
 const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash';
 const videoBucket = process.env.VIDEO_BUCKET?.trim() ? new Storage().bucket(process.env.VIDEO_BUCKET.trim()) : null;
@@ -472,12 +296,14 @@ app.get('/api/config', (_request, response) => {
     mapId: process.env.GOOGLE_MAPS_MAP_ID?.trim() || 'DEMO_MAP_ID',
     ai: Boolean(genAI && videoBucket),
     model: geminiModel,
+    // Public web config (not a secret); sign-in is enforced by verifying ID tokens above.
+    firebase: firebaseEnabled ? { apiKey: process.env.FIREBASE_API_KEY!.trim(), appId: process.env.FIREBASE_APP_ID?.trim() ?? '', projectId: gcpProject } : null,
   });
 });
 
 // Step 1: hand the browser a short-lived signed URL so the video goes straight to
 // Cloud Storage (Cloud Run caps request bodies at 32 MB).
-app.post('/api/uploads', analysisRateLimit, async (request, response) => {
+app.post('/api/uploads', requireUser, rateLimit, async (request, response) => {
   if (!videoBucket || !genAI) {
     respondError(response, 503, 'AI_NOT_CONFIGURED', 'Video analysis is not configured on this server.');
     return;
@@ -510,7 +336,7 @@ app.post('/api/uploads', analysisRateLimit, async (request, response) => {
 });
 
 // Step 2: validate the stored clip, then let Gemini watch it straight from gs://.
-app.post('/api/analyse', analysisRateLimit, async (request, response) => {
+app.post('/api/analyse', requireUser, rateLimit, async (request, response) => {
   if (!videoBucket || !genAI) {
     respondError(response, 503, 'AI_NOT_CONFIGURED', 'Video analysis is not configured on this server.');
     return;
@@ -624,7 +450,7 @@ walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary i
 
 const LANGUAGE_NAMES: Record<string, string> = { en: 'English', mr: 'Marathi (Devanagari script)', hi: 'Hindi (Devanagari script)' };
 
-app.post('/api/complaints/generate', analysisRateLimit, async (request, response) => {
+app.post('/api/complaints/generate', requireUser, rateLimit, async (request, response) => {
   if (!genAI) {
     respondError(response, 503, 'AI_NOT_CONFIGURED', 'Complaint drafting is not configured on this server.');
     return;
@@ -688,17 +514,7 @@ const errorHandler: ErrorRequestHandler = (error, _request, response, _next) => 
     respondError(response, 413, 'VIDEO_TOO_LARGE', `Video files must be ${MAX_VIDEO_SIZE_BYTES / 1048576} MB or smaller.`);
     return;
   }
-  if (error instanceof multer.MulterError) {
-    const status = error.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
-    const message =
-      error.code === 'LIMIT_FILE_SIZE'
-        ? `Video files must be ${MAX_VIDEO_SIZE_BYTES / 1048576} MB or smaller.`
-        : 'The uploaded form contains invalid fields.';
-    respondError(response, status, error.code, message);
-    return;
-  }
-
-  console.error('API request failed.');
+  console.error('API request failed.', error);
   respondError(response, 500, 'INTERNAL_ERROR', 'The request could not be completed.');
 };
 

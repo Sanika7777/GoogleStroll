@@ -23,16 +23,12 @@ function stage(status: AuditReportItem['status']) {
   return { Draft: 0, Queued: 0, Submitted: 0, Sent: 1, Seen: 2, 'In progress': 3, Fixed: 4 }[status];
 }
 
-// ponytail: guardian level is a demo baseline (12 audits) + this browser's reports; move server-side with accounts.
-const BASELINE = { audits: 12, hazards: 31, fixed: 4 };
-
 export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMap, onDeleteReport }: ReportsTabProps) {
   const [tab, setTab] = useState<'open' | 'done'>('open');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const mine = reports.filter((r) => !r.isDemo);
-  const audits = BASELINE.audits + mine.length;
-  const hazards = BASELINE.hazards + mine.reduce((n, r) => n + (r.hazards?.length ?? 0), 0);
-  const fixed = BASELINE.fixed + mine.reduce((n, r) => n + (r.fixedHazardIds?.length ?? 0), 0);
+  const audits = reports.length;
+  const hazards = reports.reduce((n, r) => n + (r.hazards?.length ?? 0), 0);
+  const fixed = reports.reduce((n, r) => n + (r.fixedHazardIds?.length ?? 0), 0);
   const level = Math.floor(audits / 5) + 1;
   const toNext = 5 - (audits % 5);
   const openCount = reports.filter((r) => r.status !== 'Fixed').length;
@@ -117,7 +113,7 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
                     <button type="button" onClick={() => onViewMap(report.stationId)} className="h-10 rounded-full border border-outline px-4 text-[13px] font-semibold text-primary">View on map</button>
                     <button type="button" onClick={() => onOpenComplaint(report)} className="h-10 flex-1 rounded-full bg-primary px-4 text-[13px] font-semibold text-white">Complaint draft</button>
                   </div>
-                  {!report.isDemo && (
+                  {report.mine && (
                     <button type="button" onClick={() => onDeleteReport(report.id)} className="h-10 self-start rounded-full px-2 text-[13px] font-semibold text-[#B3261E]">Delete report</button>
                   )}
                 </div>

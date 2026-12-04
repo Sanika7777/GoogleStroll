@@ -1,3 +1,14 @@
+import { initializeApp } from 'firebase/app';
+import {
+  GoogleAuthProvider,
+  getAuth,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut as firebaseSignOut,
+  type Auth,
+  type User,
+} from 'firebase/auth';
 import { useEffect, useState } from 'react';
 import { validateAnalysisResult, type AnalysisResult } from './analysis';
 import type { AuditReportItem } from './stations';
@@ -9,6 +20,8 @@ export interface RuntimeConfig {
   /** True when the server can upload to Cloud Storage and call Gemini. */
   ai: boolean;
   model: string;
+  /** Firebase web config (public). Null when sign-in isn't set up on the server. */
+  firebase: { apiKey: string; appId: string; projectId: string } | null;
 }
 
 const FALLBACK: RuntimeConfig = {
@@ -16,6 +29,7 @@ const FALLBACK: RuntimeConfig = {
   mapId: 'DEMO_MAP_ID',
   ai: false,
   model: '',
+  firebase: null,
 };
 
 let configPromise: Promise<RuntimeConfig> | null = null;
@@ -36,17 +50,77 @@ export function useConfig(): RuntimeConfig | null {
   return config;
 }
 
-async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+/* ───────────── Sign-in (Firebase Auth, Google accounts) ───────────── */
+let authPromise: Promise<Auth | null> | null = null;
+
+function firebaseAuth(): Promise<Auth | null> {
+  authPromise ??= loadConfig().then((config) => {
+    if (!config.firebase) return null;
+    // Production serves Firebase's sign-in pages from our own origin (server.ts proxies /__/auth)
+    // so iPhone Safari keeps the session; local dev uses Firebase's default domain.
+    const local = ['localhost', '127.0.0.1'].includes(window.location.hostname);
+    const firebaseApp = initializeApp({ ...config.firebase, authDomain: local ? `${config.firebase.projectId}.firebaseapp.com` : window.location.host });
+    return getAuth(firebaseApp);
+  });
+  return authPromise;
+}
+
+export type AuthState =
+  | { status: 'loading' | 'signedOut' | 'unavailable'; user: null }
+  | { status: 'signedIn'; user: User };
+
+export function useAuth(): AuthState {
+  const [state, setState] = useState<AuthState>({ status: 'loading', user: null });
+  useEffect(() => {
+    let unsubscribe = () => {};
+    void firebaseAuth().then((auth) => {
+      if (!auth) return setState({ status: 'unavailable', user: null });
+      unsubscribe = onAuthStateChanged(auth, (user) => setState(user ? { status: 'signedIn', user } : { status: 'signedOut', user: null }));
+    });
+    return () => unsubscribe();
+  }, []);
+  return state;
+}
+
+export async function signInWithGoogle(): Promise<void> {
+  const auth = await firebaseAuth();
+  if (!auth) throw new Error('Sign-in is not available right now.');
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (error) {
+    const code = (error as { code?: string }).code ?? '';
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return;
+    // Home-screen apps and strict browsers block popups; a full-page redirect always works.
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') return signInWithRedirect(auth, provider);
+    throw new Error('Sign-in failed. Please try again.');
+  }
+}
+
+export async function signOut(): Promise<void> {
+  const auth = await firebaseAuth();
+  if (auth) await firebaseSignOut(auth);
+}
+
+/** JSON request to our API with the signed-in user's ID token. */
+export async function api<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const user = (await firebaseAuth())?.currentUser;
   const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    method,
+    headers: {
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(user ? { Authorization: `Bearer ${await user.getIdToken()}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data?.error?.message ?? 'The request could not be completed.');
   return data as T;
 }
+
+const postJson = <T>(url: string, body: unknown, signal?: AbortSignal) => api<T>('POST', url, body, signal);
 
 /**
  * Real analysis path: browser → Cloud Storage (signed URL, bypasses Cloud Run's 32 MB

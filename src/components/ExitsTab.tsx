@@ -89,7 +89,7 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <span className="self-start rounded-full px-3 py-1 text-[13px] font-semibold" style={{ background: t.bg, color: t.text }}>{t.word}</span>
             <span className="text-[13px] leading-snug text-muted">{trend.length > 1 ? `${delta >= 0 ? 'Up' : 'Down'} ${Math.abs(delta)} over the last ${trend.length} audits` : `From 1 audit · ${relativeDay(latest?.recordedAt)}`}</span>
-            {trend.length > 1 && <Sparkline points={trend} color="#9B72CB" />}
+            {trend.length > 1 && <Sparkline points={trend} color="#4285F4" />}
           </div>
         </div>
         <GeminiNote>{latest?.summary}</GeminiNote>
@@ -111,8 +111,8 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
       <div className="flex gap-2.5">
         {[
           { value: stats.audits, label: 'audits', color: '#4285F4' },
-          { value: stats.open, label: 'open hazards', color: '#D96570' },
-          { value: stats.fixed, label: 'fixed', color: '#9B72CB' },
+          { value: stats.open, label: 'open hazards', color: '#EA4335' },
+          { value: stats.fixed, label: 'fixed', color: '#34A853' },
         ].map((stat) => (
           <div key={stat.label} className="flex flex-1 flex-col gap-1 border-t-2 pt-2" style={{ borderColor: stat.color }}>
             <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: stat.color }}>{stat.value}</span>

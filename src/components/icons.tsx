@@ -57,8 +57,16 @@ export const PinIcon = ({ size = 14 }: { size?: number }) => <Stroke size={size}
 export const SpeakerIcon = ({ on }: { on: boolean }) => <Stroke size={18}><path d="M4 9v6h4l5 4V5L8 9z" />{on ? <path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12" /> : <path d="M17 9l5 6M22 9l-5 6" />}</Stroke>;
 export const ArrowIcon = ({ size = 16 }: { size?: number }) => <Stroke size={size} width={2.4}><path d="M5 12h14M13 6l6 6-6 6" /></Stroke>;
 
-/** Gemini gradient stops. Used for accents (numbers, labels, bars); card surfaces stay white, as in Gemini and AI Studio. */
-export const GEMINI_ACCENTS = ['#4285F4', '#9B72CB', '#D96570', '#1BA1E3'] as const;
+/** Google brand colours: blue, red, yellow, green. All coloured text uses these; Gemini gradients stay on surfaces, borders and AI buttons. */
+export const GOOGLE_COLORS = ['#4285F4', '#EA4335', '#FBBC04', '#34A853'] as const;
+/** For small text: yellow fails contrast on white below display sizes, so labels cycle blue, red, green. */
+export const googleLabel = (i: number) => (['#4285F4', '#EA4335', '#34A853'] as const)[i % 3];
+
+/** Display text coloured word by word like the Google wordmark: blue, red, green, yellow. */
+export function GoogleWords({ text, start = 0 }: { text: string; start?: number }) {
+  const order = ['#4285F4', '#EA4335', '#34A853', '#FBBC04'];
+  return <>{text.split(' ').map((word, i) => <span key={i} style={{ color: order[(start + i) % 4] }}>{i ? ' ' : ''}{word}</span>)}</>;
+}
 
 export const CopyIcon = () => <Stroke size={20}><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15V5a2 2 0 0 1 2-2h10" /></Stroke>;
 
@@ -86,7 +94,7 @@ export function GeminiNote({ children, label }: { children: ReactNode; label?: s
     <div className="flex items-start gap-2.5 rounded-2xl bg-ai-tint p-3">
       <GeminiSpark className="mt-px" />
       <div className="min-w-0 text-[13px] leading-[1.45]">
-        {label && <p className="mb-0.5 text-[11px] font-semibold tracking-[0.4px] text-[#4B44B8]">{label}</p>}
+        {label && <p className="mb-0.5 text-[11px] font-semibold tracking-[0.4px] text-primary">{label}</p>}
         {children}
       </div>
     </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AUTHORITIES } from '../data/complaint';
-import { GEMINI_ACCENTS, GeminiSpark, GoogleSpark } from './icons';
+import { GOOGLE_COLORS, GeminiSpark, GoogleSpark } from './icons';
 
 // iPhone 17 Pro Max: 440 × 956 pt screen. Bezel 14 px each side.
 const SCREEN_W = 440;
@@ -134,7 +134,7 @@ function SiteFooter() {
                   <span className="gemini-action px-3 py-0.5">Gemini</span>
                 </span>
               </div>
-              <span className="font-code text-[64px] font-medium leading-none text-[#D96570]">{'}'}</span>
+              <span className="font-code text-[64px] font-medium leading-none text-[#34A853]">{'}'}</span>
             </div>
             <p className="max-w-[420px] text-[16px] leading-[1.6] text-muted">
               Stroll checks the footpath outside Pune Metro exits. Film 30 seconds and Gemini lists every hazard with the second it appears, scores the exit out of 100, shows it repaired, and writes the complaint to PMC or Maha Metro in English, <span lang="mr">मराठी</span> or <span lang="hi">हिंदी</span>.
@@ -159,7 +159,7 @@ function SiteFooter() {
         </div>
 
         <div className="grid grid-cols-4 gap-3" aria-hidden="true">
-          {GEMINI_ACCENTS.map((c) => <span key={c} className="h-1 rounded-full" style={{ background: c }} />)}
+          {GOOGLE_COLORS.map((c) => <span key={c} className="h-1 rounded-full" style={{ background: c }} />)}
         </div>
 
         <div className="flex items-end justify-between gap-8">

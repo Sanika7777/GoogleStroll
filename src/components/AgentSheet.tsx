@@ -184,7 +184,7 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
               {(m.steps?.length ?? 0) > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {[...new Set(m.steps)].map((step) => (
-                    <span key={step} className="flex items-center gap-1 rounded-full bg-ai-tint px-2.5 py-1 font-code text-[11px] text-[#4B44B8]"><CheckIcon size={12} /> {STEP_LABELS[step] ?? step}</span>
+                    <span key={step} className="flex items-center gap-1 rounded-full bg-ai-tint px-2.5 py-1 font-code text-[11px] text-primary"><CheckIcon size={12} /> {STEP_LABELS[step] ?? step}</span>
                   ))}
                 </div>
               )}
@@ -196,7 +196,7 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
                 type="button"
                 onClick={() => (speaking === i ? stopSpeaking() : say(m.text, i))}
                 aria-label={speaking === i ? 'Stop reading aloud' : 'Read aloud'}
-                className="-mt-1 flex h-8 items-center gap-1.5 self-start rounded-full px-2.5 text-[12px] font-semibold text-[#4B44B8] active:bg-ai-tint"
+                className="-mt-1 flex h-8 items-center gap-1.5 self-start rounded-full px-2.5 text-[12px] font-semibold text-primary active:bg-ai-tint"
               >
                 <SpeakerIcon on={speaking === i} /> {speaking === i ? 'Stop' : 'Listen'}
               </button>

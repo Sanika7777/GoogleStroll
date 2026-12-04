@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { relativeDay } from '../data/mobile';
 import type { AuditReportItem } from '../data/stations';
-import { CheckIcon, GEMINI_ACCENTS } from './icons';
+import { CheckIcon, googleLabel } from './icons';
 
 interface ReportsTabProps {
   reports: AuditReportItem[];
@@ -14,9 +14,9 @@ interface ReportsTabProps {
 // Only steps Stroll can actually observe: posted, emailed, partly fixed (votes), fixed.
 const STAGES: Array<[label: string, bg: string, fg: string, bar: string]> = [
   ['Posted', '#F0F4F9', '#444746', '#4285F4'],
-  ['Sent', '#E8F0FE', '#0B57D0', '#7B8CE8'],
-  ['In progress', '#F3EDFC', '#6B4FA0', '#9B72CB'],
-  ['Fixed', '#E6F4EA', '#146C2E', '#D96570'],
+  ['Sent', '#E8F0FE', '#0B57D0', '#EA4335'],
+  ['In progress', '#FEF7E0', '#7A5900', '#FBBC04'],
+  ['Fixed', '#E6F4EA', '#146C2E', '#34A853'],
 ];
 
 function stage(status: AuditReportItem['status']) {
@@ -54,8 +54,8 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
         <div className="grid grid-cols-3 gap-3">
           {[
             { value: audits, label: 'audits', color: '#4285F4' },
-            { value: hazards, label: 'hazards', color: '#D96570' },
-            { value: fixed, label: 'fixed', color: '#9B72CB' },
+            { value: hazards, label: 'hazards', color: '#EA4335' },
+            { value: fixed, label: 'fixed', color: '#34A853' },
           ].map((s) => (
             <div key={s.label} className="flex flex-col gap-1 border-t-2 pt-2" style={{ borderColor: s.color }}>
               <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: s.color }}>{s.value}</span>
@@ -99,7 +99,7 @@ export function ReportsTab({ reports, onStartNewAudit, onOpenComplaint, onViewMa
             <article key={report.id} className="card-ring rounded-[28px] bg-white">
               <button type="button" onClick={() => setExpandedId(expanded ? null : report.id)} aria-expanded={expanded} className="flex w-full flex-col gap-3 p-5 text-left">
                 <span className="flex w-full items-center justify-between">
-                  <span className="font-code text-[13px]" style={{ color: GEMINI_ACCENTS[index % 4] }}>// {String(index + 1).padStart(2, '0')} · {relativeDay(report.recordedAt)}</span>
+                  <span className="font-code text-[13px]" style={{ color: googleLabel(index) }}>// {String(index + 1).padStart(2, '0')} · {relativeDay(report.recordedAt)}</span>
                   <span className="rounded-full px-3 py-1 text-[12px] font-semibold" style={{ background: bg, color: fg }}>{chip}</span>
                 </span>
                 <span className="flex items-end justify-between gap-3">

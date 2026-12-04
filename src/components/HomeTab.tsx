@@ -2,7 +2,7 @@ import type { User } from 'firebase/auth';
 import { useEffect, useState } from 'react';
 import { ACCESSIBILITY_PREFERENCES, formatDistance } from '../data/mobile';
 import { METRO_LINES, PUNE_METRO_EXITS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
-import { ArrowIcon, CheckIcon, GEMINI_ACCENTS, GeminiSpark, GoogleSpark, PinIcon, VideoIcon, tone } from './icons';
+import { ArrowIcon, CheckIcon, GeminiSpark, GoogleSpark, GoogleWords, googleLabel, PinIcon, VideoIcon, tone } from './icons';
 import { ScoreRing } from './ScoreRing';
 
 interface HomeTabProps {
@@ -82,7 +82,7 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
       <div className="flex flex-col gap-2">
         <span className="font-code text-[13px] text-muted">// <span lang="mr">पादचारी मार्ग</span> · footpaths for all</span>
         <h1 className="text-[40px] font-black leading-[1.05] tracking-[-1.5px]">
-          <span className="gemini-text">{greeting()}{firstName ? `, ${firstName}` : ''}</span>
+          <GoogleWords text={`${greeting()}${firstName ? `, ${firstName}` : ''}`} />
         </h1>
         {here ? (
           <p className="text-[15px] text-muted">You are {formatDistance(metres(here, station))} from {station.stationName} station.</p>
@@ -172,7 +172,7 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
           {nearby.map((exit, i) => {
             const { score } = scoreFor(exit.id);
             const exitTone = score === undefined ? null : tone(score);
-            const accent = GEMINI_ACCENTS[i % GEMINI_ACCENTS.length];
+            const accent = googleLabel(i);
             return (
               <button key={exit.id} type="button" onClick={() => onDetails(exit.id)} className="card-ring flex flex-col gap-2 rounded-[24px] bg-white p-4 text-left">
                 <span className="font-code text-[12px]" style={{ color: accent }}>// 0{i + 2}</span>

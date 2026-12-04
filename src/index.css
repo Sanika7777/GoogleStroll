@@ -76,13 +76,6 @@ html:has(#about) { scroll-behavior: smooth; }
   background: linear-gradient(90deg, #4285f4, #9b72cb 70%, #d96570 130%);
   color: #fff;
 }
-/* Gemini's "Hello, name" greeting gradient. */
-.gemini-text {
-  background: linear-gradient(74deg, #4285f4 0%, #9b72cb 38%, #d96570 72%, #d96570 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
 /* Soft Gemini aurora behind a white card: blue bottom-left, violet and rose top-right. */
 .gemini-wash {
   background:

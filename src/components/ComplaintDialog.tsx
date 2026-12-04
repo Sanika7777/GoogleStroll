@@ -194,7 +194,7 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
 
           {(['impact', 'action'] as const).map((key) => (
             <div key={key} className="flex flex-col gap-1 rounded-xl bg-ai-tint px-3 py-2.5 shadow-[inset_0_0_0_1px_#D9D6FF]">
-              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.4px] text-[#4B44B8]">
+              <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.4px] text-primary">
                 <GeminiSpark size={12} />
                 {key === 'impact' ? `IMPACT · ${geminiLabel}` : 'REQUESTED ACTION'}
               </span>

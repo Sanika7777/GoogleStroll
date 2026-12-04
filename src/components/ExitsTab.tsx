@@ -111,11 +111,11 @@ export function ExitsTab({ selectedStationId, stations, reports, onSelectStation
       <div className="flex gap-2.5">
         {[
           { value: stats.audits, label: 'audits', color: '#4285F4' },
-          { value: stats.open, label: 'open hazards', color: '#EA4335' },
-          { value: stats.fixed, label: 'fixed', color: '#34A853' },
+          { value: stats.open, label: 'open hazards', color: '#D96570' },
+          { value: stats.fixed, label: 'fixed', color: '#9B72CB' },
         ].map((stat) => (
           <div key={stat.label} className="flex flex-1 flex-col gap-1 border-t-2 pt-2" style={{ borderColor: stat.color }}>
-            <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: stat.color }}>{stat.value}</span>
+            <span className="text-[40px] font-black leading-none tracking-[-1.5px]">{stat.value}</span>
             <span className="text-[13px] font-medium text-muted">{stat.label}</span>
           </div>
         ))}

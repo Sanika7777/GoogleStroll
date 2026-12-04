@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AUTHORITIES } from '../data/complaint';
-import { GOOGLE_COLORS, GeminiSpark, GoogleSpark } from './icons';
+import { GEMINI_ACCENTS, GeminiSpark, GoogleSpark } from './icons';
 
 // iPhone 17 Pro Max: 440 × 956 pt screen. Bezel 14 px each side.
 const SCREEN_W = 440;
@@ -159,7 +159,7 @@ function SiteFooter() {
         </div>
 
         <div className="grid grid-cols-4 gap-3" aria-hidden="true">
-          {GOOGLE_COLORS.map((c) => <span key={c} className="h-1 rounded-full" style={{ background: c }} />)}
+          {GEMINI_ACCENTS.map((c) => <span key={c} className="h-1 rounded-full" style={{ background: c }} />)}
         </div>
 
         <div className="flex items-end justify-between gap-8">

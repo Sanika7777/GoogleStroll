@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Google Sans Flex", "Noto Sans Devanagari", system-ui, sans-serif;
+  --font-code: "Google Sans Code", ui-monospace, SFMono-Regular, monospace;
+  --color-primary: #0b57d0;
+  --color-ink: #1f1f1f;
+  --color-muted: #444746;
+  --color-outline: #c4c7c5;
+  --color-surface: #f0f4f9;
+  --color-hairline: #e9eef6;
+  --color-tonal: #d3e3fd;
+  --color-selected: #c2e7ff;
+  --color-ai-tint: #f3f0ff;
+}
+
+/* Safe areas: real phones use env(); inside the desktop device frame there is no
+   env() inset, so main.tsx sets .in-device and we fake the iPhone notch / home bar. */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+}
+:root.in-device {
+  --sat: 54px;
+  --sab: 34px;
+  /* Inside the desktop phone frame, let a finished scroll carry on to the page and its footer. */
+  overscroll-behavior: auto;
+}
+html:has(#about) { scroll-behavior: smooth; }
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+    background: #f0f4f9;
+    color: #1f1f1f;
+    overscroll-behavior: none;
+  }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: #f0f4f9;
+  }
+  button, input, select, textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
+  button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid #0b57d0;
+    outline-offset: 2px;
+  }
+  [lang="mr"], [lang="hi"] {
+    font-family: "Noto Sans Devanagari", var(--font-sans);
+  }
+}
+
+.font-code {
+  font-family: var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+
+.pt-safe { padding-top: calc(var(--sat) + 2px); }
+.pb-safe { padding-bottom: var(--sab); }
+.bottom-bar { padding-bottom: max(var(--sab), 14px); }
+
+/* Gemini: gradient only for AI moments (design system rule) */
+.gemini-action {
+  background: linear-gradient(90deg, #4285f4, #9b72cb 70%, #d96570 130%);
+  color: #fff;
+}
+/* Gemini's "Hello, name" greeting gradient. */
+.gemini-text {
+  background: linear-gradient(74deg, #4285f4 0%, #9b72cb 38%, #d96570 72%, #d96570 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Soft Gemini aurora behind a white card: blue bottom-left, violet and rose top-right. */
+.gemini-wash {
+  background:
+    radial-gradient(90% 70% at 100% 0%, rgba(155, 114, 203, .16), rgba(155, 114, 203, 0) 70%),
+    radial-gradient(80% 70% at 0% 100%, rgba(66, 133, 244, .14), rgba(66, 133, 244, 0) 70%),
+    radial-gradient(60% 50% at 85% 100%, rgba(217, 101, 112, .10), rgba(217, 101, 112, 0) 70%),
+    #fff;
+}
+.card-ring { box-shadow: 0 0 0 1px #e9eef6, 0 12px 32px -20px rgba(31, 31, 31, .28); }
+.gemini-ring {
+  background: conic-gradient(#3186ff, #969dff, #fc413d, #fbbc04, #34a853, #3186ff);
+}
+/* Gemini gradient hairline around AI entry points. */
+.gemini-border {
+  border: 2px solid transparent;
+  background: linear-gradient(#fff, #fff) padding-box, linear-gradient(90deg, #4285f4, #9b72cb 55%, #d96570) border-box;
+  box-shadow: 0 10px 30px -14px rgba(49, 134, 255, .45);
+}
+.gemini-glow {
+  background: radial-gradient(closest-side, rgba(150, 157, 255, .35), rgba(49, 134, 255, .12) 60%, rgba(255, 255, 255, 0));
+  animation: pw-pulse 2.4s ease-in-out infinite;
+}
+.google-ring {
+  background: conic-gradient(#4285f4 0 25%, #ea4335 0 50%, #fbbc04 0 75%, #34a853 0);
+}
+.shimmer {
+  background: linear-gradient(90deg, #ebe7ff 0%, #f7f5ff 50%, #ebe7ff 100%);
+  background-size: 200% 100%;
+  animation: pw-shimmer 1.2s linear infinite;
+}
+
+@keyframes pw-spin { to { transform: rotate(360deg); } }
+@keyframes pw-pulse { 50% { opacity: .55; transform: scale(1.06); } }
+@keyframes pw-shimmer { to { background-position: -200% 0; } }
+@keyframes pw-sheet { from { transform: translateY(24px); opacity: 0; } }
+.animate-spin-slow { animation: pw-spin 3s linear infinite; }
+.animate-spin-fast { animation: pw-spin .9s linear infinite; }
+.animate-sheet { animation: pw-sheet .28s cubic-bezier(.2, 0, 0, 1); }
+
+.scrollbar-hidden { scrollbar-width: none; }
+.scrollbar-hidden::-webkit-scrollbar { display: none; }
+
+/* Google Maps: hide default chrome we replace with our own controls */
+.gm-style .gm-style-cc, .gm-style a[href^="https://maps.google.com/maps"] { opacity: .7; }
+
+@media print {
+  body * { visibility: hidden !important; }
+  #complaint-print-root, #complaint-print-root * { visibility: visible !important; }
+  #complaint-print-root { position: absolute; inset: 0; margin: 0; box-shadow: none; }
+  .no-print { display: none !important; }
+  body { background: #fff; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
+/* Map: zoomed out shows the station network only; zoom in for names + incident pins */
+.map-far .st-name, .map-far .hz { display: none; }
+/* City zoom: stations shrink to line-coloured dots */
+.map-city .st { padding: 2px; }
+.map-city .st-disc { width: 10px !important; height: 10px !important; }
+.map-city .st-m, .map-city .st-badge { display: none; }
+
+/* Landing: the two-way word strip. */
+@keyframes marquee { to { transform: translateX(-50%); } }
+.marquee { animation: marquee 26s linear infinite; }
+.marquee-rev { animation-direction: reverse; }
+@media (prefers-reduced-motion: reduce) {
+  .marquee { animation: none; }
+}

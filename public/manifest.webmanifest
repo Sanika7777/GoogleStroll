@@ -1,0 +1,16 @@
+{
+  "name": "Stroll: Pune Metro Walkability",
+  "short_name": "Stroll",
+  "description": "Record a 30-second walk. Gemini spots footpath hazards and drafts the complaint.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f0f4f9",
+  "theme_color": "#f0f4f9",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

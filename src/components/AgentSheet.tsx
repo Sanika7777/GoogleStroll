@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { askAgent, sendWithGmail, type AgentAction } from '../data/api';
+import { speak, stopSpeaking, unlockAudio } from '../data/voice';
 import { ArrowIcon, CheckIcon, CloseIcon, GeminiSpark, SpeakerIcon } from './icons';
 
 interface Message {
@@ -32,17 +33,6 @@ const STEP_LABELS: Record<string, string> = {
 };
 
 const MAX_VOICE_MS = 15_000;
-
-function speak(text: string) {
-  if (!('speechSynthesis' in window) || !text) return;
-  window.speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(text);
-  // Devanagari → Marathi if it reads like Marathi, else Hindi; otherwise Indian English.
-  utterance.lang = /[ऀ-ॿ]/.test(text) ? (/आहे|नाही|आणि|च्या|तुम्ही/.test(text) ? 'mr-IN' : 'hi-IN') : 'en-IN';
-  const voice = window.speechSynthesis.getVoices().find((v) => v.lang.replace('_', '-').startsWith(utterance.lang));
-  if (voice) utterance.voice = voice;
-  window.speechSynthesis.speak(utterance);
-}
 
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -92,6 +82,7 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
   const [recording, setRecording] = useState(false);
   const [error, setError] = useState('');
   const [voiceReplies, setVoiceReplies] = useState(true);
+  const [speaking, setSpeaking] = useState<number | null>(null);
   const location = useRef<{ lat: number; lng: number } | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
@@ -99,21 +90,28 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
   useEffect(() => {
     navigator.geolocation?.getCurrentPosition((p) => { location.current = { lat: p.coords.latitude, lng: p.coords.longitude }; }, () => undefined, { maximumAge: 300_000, timeout: 10_000 });
     return () => {
-      window.speechSynthesis?.cancel();
+      stopSpeaking();
       if (recorder.current?.state === 'recording') recorder.current.stop();
     };
   }, []);
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, busy]);
 
+  function say(text: string, index: number) {
+    setSpeaking(index);
+    void speak(text, () => setSpeaking((current) => (current === index ? null : current)));
+  }
+
   async function send(input: { text?: string; audio?: { data: string; mimeType: string } }) {
+    unlockAudio(); // inside the tap, so iPhone allows the reply to play later
     setError('');
     setBusy(true);
     if (input.text) setMessages((m) => [...m, { role: 'user', text: input.text! }]);
     try {
       const turn = await askAgent({ ...input, history: messages.map(({ role, text }) => ({ role, text })), location: location.current });
-      setMessages((m) => [...(input.audio ? [...m, { role: 'user' as const, text: turn.heard }] : m), { role: 'model', text: turn.reply, actions: turn.actions, steps: turn.steps }]);
-      if (input.audio && voiceReplies) speak(turn.reply);
+      const next = [...messages, ...(input.text ? [{ role: 'user' as const, text: input.text }] : [{ role: 'user' as const, text: turn.heard }]), { role: 'model' as const, text: turn.reply, actions: turn.actions, steps: turn.steps }];
+      setMessages(next);
+      if (input.audio && voiceReplies) say(turn.reply, next.length - 1);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong. Please try again.');
     } finally {
@@ -125,7 +123,8 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
     if (recording) return recorder.current?.stop();
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') return setError('Voice isn’t available in this browser. Type instead.');
     try {
-      window.speechSynthesis?.cancel();
+      unlockAudio();
+      stopSpeaking();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find((t) => MediaRecorder.isTypeSupported(t));
       const rec = new MediaRecorder(stream, type ? { mimeType: type, audioBitsPerSecond: 32_000 } : undefined);
@@ -156,7 +155,7 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
           <span className="text-[20px] font-black tracking-[-0.5px]">Ask Stroll</span>
         </div>
         <div className="flex items-center gap-1">
-          <button type="button" onClick={() => { setVoiceReplies(!voiceReplies); window.speechSynthesis?.cancel(); }} aria-pressed={voiceReplies} className="flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-muted">
+          <button type="button" onClick={() => { setVoiceReplies(!voiceReplies); stopSpeaking(); }} aria-pressed={voiceReplies} className="flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold text-muted">
             <SpeakerIcon on={voiceReplies} /> {voiceReplies ? 'Voice on' : 'Voice off'}
           </button>
           <button type="button" onClick={onClose} aria-label="Close" className="flex h-11 w-11 items-center justify-center rounded-full active:bg-white"><CloseIcon /></button>
@@ -193,6 +192,14 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
                 <GeminiSpark size={16} className="mt-0.5 shrink-0" />
                 <p className="text-[15px] leading-[1.45]">{m.text}</p>
               </div>
+              <button
+                type="button"
+                onClick={() => (speaking === i ? stopSpeaking() : say(m.text, i))}
+                aria-label={speaking === i ? 'Stop reading aloud' : 'Read aloud'}
+                className="-mt-1 flex h-8 items-center gap-1.5 self-start rounded-full px-2.5 text-[12px] font-semibold text-[#4B44B8] active:bg-ai-tint"
+              >
+                <SpeakerIcon on={speaking === i} /> {speaking === i ? 'Stop' : 'Listen'}
+              </button>
               {m.actions?.map((action, j) =>
                 action.type === 'open' ? (
                   <button key={j} type="button" onClick={() => onOpen(action)} className="flex h-11 items-center gap-1.5 self-start rounded-full bg-primary px-5 text-[14px] font-semibold text-white">{action.label} <ArrowIcon size={15} /></button>

@@ -21,13 +21,13 @@ A phone-first web app for iPhone and Android, deployed as one Cloud Run service.
 | My reports | Your saved reports and Guardian level; Posted → Sent → In progress → Fixed (fixed when you or two neighbours say so) |
 | Profile | Sign out, delete account and all reports |
 | See it fixed | On any hazard, Gemini's image model repaints that frame of your clip as the footpath would look after a proper repair (level paving, kerb ramp, tactile strip). Shown side by side and labelled as an AI illustration |
-| Ask Stroll | Gemini agent, voice or text in English/मराठी/हिंदी. Tools: nearest exits, live station status, your reports, Google Search, open a screen, draft + email a complaint (sent from the user's Gmail only when they tap Send) |
+| Ask Stroll | Gemini agent, voice or text in English/मराठी/हिंदी. Tools: nearest exits, live station status, your reports, Google Search, open a screen, draft + email a complaint (sent from the user's Gmail only when they tap Send). Replies are spoken by Gemini TTS in a natural Marathi, Hindi or Indian English voice; tap Listen on any reply |
 
 Installable to the home screen (web manifest + Apple touch icon). Camera, microphone and location are requested only when used.
 
 ## How Stroll uses Gemini
 
-Five separate Gemini jobs, all on Vertex AI in the project's own Google Cloud account:
+Six separate Gemini jobs, all on Vertex AI in the project's own Google Cloud account:
 
 | Job | Model | Input | Output |
 | --- | --- | --- | --- |
@@ -36,6 +36,7 @@ Five separate Gemini jobs, all on Vertex AI in the project's own Google Cloud ac
 | See it fixed | `gemini-2.5-flash-image` | One frame of the clip + the hazard | A photoreal "after" picture of the repaired footpath |
 | Ask Stroll agent | `gemini-3.5-flash` + function calling | Voice (transcribed by Gemini) or text | Up to 6 tool calls: nearest exits, live station data from Firestore, the user's reports, Google Search grounding, in-app shortcuts, a drafted complaint email |
 | Voice transcription | `gemini-3.5-flash` | The agent's voice note | Transcript in the original script |
+| Ask Stroll's voice | `gemini-2.5-flash-tts` | The agent's reply | A warm Pune woman's voice in Marathi, Hindi or Indian English (voice `Sulafat`), streamed as PCM so speech starts in about 1 s |
 
 A person stays in the loop at every step: findings are editable before posting, and nothing is emailed until the user taps Send.
 

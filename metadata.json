@@ -1,0 +1,6 @@
+{
+  "name": "Stroll",
+  "description": "Record a 30-second walk outside a Pune Metro exit. Gemini spots footpath hazards, scores walkability and drafts the civic complaint.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

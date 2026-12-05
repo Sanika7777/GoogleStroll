@@ -1,5 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { AdminPage } from './components/AdminPage.tsx';
+import { DashboardPage } from './components/DashboardPage.tsx';
 import { DeviceFrame } from './components/DeviceFrame.tsx';
 import { GoogleSpark } from './components/icons.tsx';
 import { Landing } from './components/Landing.tsx';
@@ -11,11 +13,13 @@ const inDevice = params.has('device');
 if (inDevice) document.documentElement.classList.add('in-device');
 
 // Desktop browsers get the app inside an iPhone frame; phones and tablets get it full screen.
-// `?bare` opens the app full-width on desktop for debugging.
+// `any-pointer: fine` (a mouse or trackpad exists) rather than `pointer: fine`, because touchscreen
+// laptops like a Lenovo Yoga report touch as the primary pointer and lost the frame.
+// `?bare` forces full-width, `?frame` forces the frame.
 const showFrame =
   !inDevice &&
   !params.has('bare') &&
-  window.matchMedia('(min-width: 900px) and (hover: hover) and (pointer: fine)').matches;
+  (params.has('frame') || window.matchMedia('(min-width: 700px) and (any-pointer: fine)').matches);
 
 function Root() {
   const auth = useAuth();
@@ -27,4 +31,8 @@ function Root() {
 }
 
 // Stroll is phone-only: on desktop, landing, sign-in and app all run inside the iPhone frame.
-createRoot(document.getElementById('root')!).render(showFrame ? <DeviceFrame /> : <Root />);
+// The two staff pages are the exception: full-width, for laptops at PMC, Maha Metro and us.
+const path = window.location.pathname.replace(/\/$/, '');
+createRoot(document.getElementById('root')!).render(
+  path === '/dashboard' ? <DashboardPage /> : path === '/admin' ? <AdminPage /> : showFrame ? <DeviceFrame /> : <Root />,
+);

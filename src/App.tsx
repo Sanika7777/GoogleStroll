@@ -7,6 +7,7 @@ import { ExitsTab } from './components/ExitsTab';
 import { HomeTab } from './components/HomeTab';
 import { MapTab } from './components/MapTab';
 import { ProfileSheet } from './components/ProfileSheet';
+import { WalkGuide } from './components/WalkGuide';
 import { RecordTab } from './components/RecordTab';
 import { ReportsTab } from './components/ReportsTab';
 import { api, fetchAlerts, postAlert, voteAlert, type AgentAction } from './data/api';
@@ -31,6 +32,8 @@ export default function App({ user }: { user: User }) {
   const [showProfile, setShowProfile] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
   const [alerts, setAlerts] = useState<StationAlert[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [guideExit, setGuideExit] = useState<string | null>(null);
   const [myAlerts, setMyAlerts] = useState<StationAlert[]>([]);
 
   const myReports = useMemo(() => serverReports.filter((r) => r.mine), [serverReports]);
@@ -42,7 +45,7 @@ export default function App({ user }: { user: User }) {
   }
 
   useEffect(() => {
-    api<{ preferences: string[] }>('POST', '/api/me').then((me) => setPreferences(me.preferences)).catch(fail);
+    api<{ preferences: string[]; admin?: boolean }>('POST', '/api/me').then((me) => { setPreferences(me.preferences); setIsAdmin(Boolean(me.admin)); }).catch(fail);
     api<{ reports: AuditReportItem[] }>('GET', '/api/reports').then((r) => setServerReports(r.reports)).catch(fail);
     fetchAlerts().then((r) => { setAlerts(r.alerts); setMyAlerts(r.myAlerts); }).catch(fail);
   }, []);
@@ -146,6 +149,7 @@ export default function App({ user }: { user: User }) {
           onSeeMap={() => setActiveTab('map')}
           onOpenProfile={() => setShowProfile(true)}
           onAsk={() => setShowAgent(true)}
+          onGuide={setGuideExit}
         />
       )}
       {activeTab === 'record' && (
@@ -208,8 +212,9 @@ export default function App({ user }: { user: User }) {
       {complaintReport && (
         <ComplaintDialog report={complaintReport} onSent={(authority, threadId) => handleComplaintSent(complaintReport, authority, threadId)} onClose={() => setComplaintReport(null)} />
       )}
+      {guideExit && <WalkGuide exitId={guideExit} onClose={() => setGuideExit(null)} />}
       {showAgent && <AgentSheet onClose={() => setShowAgent(false)} onOpen={handleAgentOpen} onEmailSent={handleAgentEmailSent} />}
-      {showProfile && <ProfileSheet user={user} reports={myReports} alerts={myAlerts} onReportUpdated={replaceReport} onClose={() => setShowProfile(false)} onError={fail} />}
+      {showProfile && <ProfileSheet user={user} reports={myReports} alerts={myAlerts} admin={isAdmin} onReportUpdated={replaceReport} onClose={() => setShowProfile(false)} onError={fail} />}
     </div>
   );
 }

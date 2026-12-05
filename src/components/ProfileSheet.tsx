@@ -11,6 +11,7 @@ interface ProfileSheetProps {
   reports: AuditReportItem[];
   /** Alerts this user posted, including expired ones. */
   alerts: StationAlert[];
+  admin?: boolean;
   onReportUpdated: (report: AuditReportItem) => void;
   onClose: () => void;
   onError: (error: unknown) => void;
@@ -48,7 +49,7 @@ function progress(r: AuditReportItem) {
   ];
 }
 
-export function ProfileSheet({ user, reports, alerts, onReportUpdated, onClose, onError }: ProfileSheetProps) {
+export function ProfileSheet({ user, reports, alerts, admin, onReportUpdated, onClose, onError }: ProfileSheetProps) {
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [inbox, setInbox] = useState<AuthorityMail[] | null>(null);
@@ -185,6 +186,10 @@ export function ProfileSheet({ user, reports, alerts, onReportUpdated, onClose, 
           )}
         </section>
 
+        <div className="flex gap-2.5">
+          <a href="/dashboard" target="_blank" rel="noopener" className="flex h-11 flex-1 items-center justify-center rounded-full bg-tonal text-[14px] font-semibold text-primary">City dashboard</a>
+          {admin && <a href="/admin" target="_blank" rel="noopener" className="flex h-11 flex-1 items-center justify-center rounded-full bg-tonal text-[14px] font-semibold text-primary">Admin</a>}
+        </div>
         <button type="button" onClick={() => void signOut()} disabled={busy} className="h-12 shrink-0 rounded-full border border-outline text-[15px] font-semibold text-primary">Sign out</button>
         <button type="button" onClick={() => void deleteAccount()} disabled={busy} className="h-11 shrink-0 text-[14px] font-semibold text-[#B3261E] disabled:opacity-60">
           {busy ? 'Deleting…' : 'Delete account and reports'}

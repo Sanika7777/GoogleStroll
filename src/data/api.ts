@@ -106,6 +106,13 @@ export async function signOut(): Promise<void> {
   if (auth) await firebaseSignOut(auth);
 }
 
+/** The signed-in user's Firebase ID token (for the walk guide's WebSocket, which can't send headers). */
+export async function idToken(): Promise<string> {
+  const user = (await firebaseAuth())?.currentUser;
+  if (!user) throw new Error('Please sign in again.');
+  return user.getIdToken();
+}
+
 /** JSON request to our API with the signed-in user's ID token. */
 async function request(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const user = (await firebaseAuth())?.currentUser;
@@ -140,12 +147,20 @@ const postJson = <T>(url: string, body: unknown, signal?: AbortSignal) => api<T>
  * Real analysis path: browser → Cloud Storage (signed URL, bypasses Cloud Run's 32 MB
  * request limit) → server asks Gemini to watch gs://… directly.
  */
+/** Gemini's verdict on hazards an earlier audit of the same exit reported. */
+export interface Recheck {
+  reportId: string;
+  recordedAt: string;
+  items: Array<{ index: number; type: string; status: 'fixed' | 'still_there' | 'not_visible'; timestamp_sec: number; earlier_timestamp_sec: number; reason: string }>;
+}
+
 export async function analyseWithGemini(
   file: File,
   mimeType: string,
   durationSeconds: number,
+  stationId: string,
   signal?: AbortSignal,
-): Promise<AnalysisResult> {
+): Promise<{ analysis: AnalysisResult; recheck: Recheck | null }> {
   const { uploadUrl, objectName } = await postJson<{ uploadUrl: string; objectName: string }>(
     '/api/uploads',
     { mimeType, size: file.size },
@@ -154,12 +169,12 @@ export async function analyseWithGemini(
   const upload = await fetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': mimeType }, body: file, signal });
   if (!upload.ok) throw new Error('The video could not be uploaded. Check your connection and try again.');
 
-  const { analysis } = await postJson<{ analysis: unknown }>(
+  const { analysis, recheck } = await postJson<{ analysis: unknown; recheck: Recheck | null }>(
     '/api/analyse',
-    { objectName, mimeType, durationSeconds },
+    { objectName, mimeType, durationSeconds, stationId },
     signal,
   );
-  return validateAnalysisResult(analysis, Math.ceil(durationSeconds));
+  return { analysis: validateAnalysisResult(analysis, Math.ceil(durationSeconds)), recheck };
 }
 
 export type { ComplaintDraft };
@@ -329,6 +344,9 @@ export async function checkGmailFollowups(reports: AuditReportItem[]): Promise<{
   );
   return { replies, inbox };
 }
+
+/** Face and number-plate boxes per image, [ymin, xmin, ymax, xmax] on a 0-1000 grid. */
+export const findPrivateRegions = (images: string[]) => api<{ boxes: number[][][] }>('POST', '/api/redact', { images }).then((r) => r.boxes);
 
 /* ───────────── Access alerts ───────────── */
 export const fetchAlerts = () => api<{ alerts: StationAlert[]; myAlerts: StationAlert[] }>('GET', '/api/alerts');

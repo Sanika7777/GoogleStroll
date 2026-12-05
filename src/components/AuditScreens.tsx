@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { visualiseFix } from '../data/api';
+import { fetchReportPhotos, findPrivateRegions, visualiseFix, type Recheck } from '../data/api';
 import { AFFECTED_GROUPS, type AffectedGroup, type AnalysisResult, type HazardFinding } from '../data/analysis';
 import { AutoText, BackIcon, CheckIcon, GeminiSpark, ShareIcon, formatClip, formatWhen, severity, tone } from './icons';
 import { ScoreRing } from './ScoreRing';
@@ -207,8 +207,45 @@ function grabFrame(url: string, t: number, maxSide = 768, quality = 0.85): Promi
   });
 }
 
-/** The clip's main images for the complaint email: one frame per most severe hazard (max 4).
- *  Best effort: a frame that fails or hangs is skipped so saving never blocks on it. */
+/** Pixelates boxes ([ymin, xmin, ymax, xmax] on 0-1000) in a base64 JPEG. Pixelation, not
+ *  ctx.filter blur, because iOS Safari ignores canvas filters. Boxes grow 15% to cover hairlines. */
+function pixelate(data: string, boxes: number[][]): Promise<string> {
+  if (!boxes.length) return Promise.resolve(data);
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onerror = () => reject(new Error('Could not read the photo.'));
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(img, 0, 0);
+      const tiny = document.createElement('canvas');
+      const tctx = tiny.getContext('2d')!;
+      for (const [y0, x0, y1, x1] of boxes) {
+        const padX = ((x1 - x0) * 0.15) / 1000;
+        const padY = ((y1 - y0) * 0.15) / 1000;
+        const x = Math.max(0, (x0 / 1000 - padX) * canvas.width);
+        const y = Math.max(0, (y0 / 1000 - padY) * canvas.height);
+        const w = Math.min(canvas.width - x, ((x1 - x0) / 1000 + 2 * padX) * canvas.width);
+        const h = Math.min(canvas.height - y, ((y1 - y0) / 1000 + 2 * padY) * canvas.height);
+        if (w < 1 || h < 1) continue;
+        tiny.width = Math.max(1, Math.round(w / 14));
+        tiny.height = Math.max(1, Math.round(h / 14));
+        tctx.drawImage(canvas, x, y, w, h, 0, 0, tiny.width, tiny.height);
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(tiny, 0, 0, tiny.width, tiny.height, x, y, w, h);
+        ctx.imageSmoothingEnabled = true;
+      }
+      resolve(canvas.toDataURL('image/jpeg', 0.7).split(',')[1]);
+    };
+    img.src = `data:image/jpeg;base64,${data}`;
+  });
+}
+
+/** The clip's main images for the complaint email: one frame per most severe hazard (max 4),
+ *  with faces and number plates pixelated. Frames that fail are skipped so saving never blocks;
+ *  if redaction itself fails, no photos are kept (privacy fails closed). */
 export async function grabHazardPhotos(url: string, hazards: HazardFinding[]): Promise<ReportPhoto[]> {
   const picked = [...hazards]
     .sort((a, b) => b.severity - a.severity || a.timestamp_sec - b.timestamp_sec)
@@ -223,7 +260,64 @@ export async function grabHazardPhotos(url: string, hazards: HazardFinding[]): P
       /* skip this frame */
     }
   }
-  return photos;
+  if (!photos.length) return photos;
+  try {
+    const boxes = await findPrivateRegions(photos.map((p) => p.data));
+    return await Promise.all(photos.map(async (p, i) => ({ ...p, data: await pixelate(p.data, boxes[i] ?? []) })));
+  } catch {
+    return [];
+  }
+}
+
+/* Re-check of an earlier audit at this exit */
+
+const VERDICT = {
+  fixed: { word: 'Fixed', bg: '#E6F4EA', text: '#146C2E' },
+  still_there: { word: 'Still there', bg: '#FCE8E6', text: '#B3261E' },
+  not_visible: { word: 'Not in this clip', bg: '#F0F4F9', text: '#444746' },
+} as const;
+
+function RecheckCard({ recheck, previewUrl }: { recheck: Recheck; previewUrl: string | null }) {
+  const [pairs, setPairs] = useState<Record<number, { before?: string; after?: string }>>({});
+  useEffect(() => {
+    let cancelled = false;
+    const fixed = recheck.items.filter((i) => i.status === 'fixed');
+    if (!fixed.length) return;
+    void fetchReportPhotos(recheck.reportId).catch(() => []).then(async (photos) => {
+      for (const item of fixed) {
+        const before = photos.find((p) => p.type === item.type && Math.abs(p.timestamp_sec - item.earlier_timestamp_sec) < 1)?.data;
+        const after = previewUrl ? await grabFrame(previewUrl, item.timestamp_sec, 480, 0.75).catch(() => undefined) : undefined;
+        if (!cancelled) setPairs((p) => ({ ...p, [item.index]: { before, after } }));
+      }
+    });
+    return () => { cancelled = true; };
+  }, [recheck, previewUrl]);
+
+  return (
+    <section className="gemini-border flex flex-col gap-3 rounded-[28px] bg-white p-[18px]">
+      <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.4px] text-primary"><GeminiSpark size={12} /> GEMINI RE-CHECKED THE LAST AUDIT HERE</span>
+      <p className="text-[13px] text-muted">From {formatWhen(new Date(recheck.recordedAt), true)}. Fixes Gemini can see in your clip are marked fixed for everyone.</p>
+      {recheck.items.map((item) => (
+        <div key={item.index} className="flex flex-col gap-2 border-t border-hairline pt-2.5 first-of-type:border-0 first-of-type:pt-0">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[14px] font-semibold">{item.type}</span>
+            <span className="shrink-0 rounded-full px-2.5 py-1 text-[12px] font-semibold" style={{ background: VERDICT[item.status].bg, color: VERDICT[item.status].text }}>{VERDICT[item.status].word}</span>
+          </div>
+          <p className="text-[12px] leading-4 text-muted">{item.reason}</p>
+          {pairs[item.index]?.after && (
+            <div className="grid grid-cols-2 gap-1.5">
+              {([['Before', pairs[item.index].before], ['Now', pairs[item.index].after]] as const).map(([label, data]) => (
+                <div key={label} className="relative overflow-hidden rounded-2xl bg-[#3B3E42]">
+                  {data ? <img src={`data:image/jpeg;base64,${data}`} alt={`${item.type}, ${label.toLowerCase()}`} className="aspect-square w-full object-cover" /> : <div className="flex aspect-square items-center justify-center text-[12px] text-white/70">No earlier photo</div>}
+                  <span className="absolute left-1.5 top-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-white">{label}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </section>
+  );
 }
 
 type Fix = { state: 'loading' } | { state: 'done'; before: string; after: string } | { state: 'error'; message: string };
@@ -266,6 +360,7 @@ function SeeItFixed({ fix, onStart }: { fix?: Fix; onStart: () => void }) {
 
 interface ResultProps {
   analysis: AnalysisResult;
+  recheck?: Recheck | null;
   title: string;
   previewUrl: string | null;
   durationSeconds: number;
@@ -279,7 +374,7 @@ interface ResultProps {
   onGenerateComplaint: () => void;
 }
 
-export function ResultScreen({ analysis, title, previewUrl, durationSeconds, recordedAt, demo, saving, error, onChange, onBack, onPostToMap, onGenerateComplaint }: ResultProps) {
+export function ResultScreen({ analysis, recheck, title, previewUrl, durationSeconds, recordedAt, demo, saving, error, onChange, onBack, onPostToMap, onGenerateComplaint }: ResultProps) {
   const [open, setOpen] = useState(0);
   const [editing, setEditing] = useState<number | null>(null);
   const [fixes, setFixes] = useState<Record<string, Fix>>({});
@@ -343,6 +438,8 @@ export function ResultScreen({ analysis, title, previewUrl, durationSeconds, rec
           </div>
           {demo && <p className="text-[11px] leading-4 text-[#7A5900]">Demo mode: these are sample findings, not an analysis of your clip.</p>}
         </section>
+
+        {recheck && recheck.items.length > 0 && <RecheckCard recheck={recheck} previewUrl={previewUrl} />}
 
         <div className="flex items-baseline justify-between">
           <h2 className="text-[16px] font-semibold">{analysis.hazards.length} hazard{analysis.hazards.length === 1 ? '' : 's'} found</h2>

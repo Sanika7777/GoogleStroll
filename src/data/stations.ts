@@ -22,6 +22,13 @@ export interface MetroStationExit {
   lng: number;
 }
 
+/** A frame from the clip at a hazard's timestamp: base64 JPEG, no data: prefix. */
+export interface ReportPhoto {
+  timestamp_sec: number;
+  type: string;
+  data: string;
+}
+
 export interface AuditReportItem {
   id: string;
   stationId: string;
@@ -46,6 +53,14 @@ export interface AuditReportItem {
   lat?: number;
   lng?: number;
   recipient?: 'PMC' | 'Maha Metro';
+  sentAt?: string;
+  sentTo?: 'PMC' | 'Maha Metro';
+  /** When the authority's reply turned up in the reporter's Gmail thread. */
+  repliedAt?: string;
+  /** Gmail thread of the complaint; only returned to its reporter. */
+  threadId?: string;
+  /** Only sent when saving; read back with fetchReportPhotos. */
+  photos?: ReportPhoto[];
 }
 
 export interface MappedHazard {

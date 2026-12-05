@@ -9,7 +9,7 @@ import {
 } from '../data/analysis';
 import { createMockAnalysis } from '../data/demo';
 import type { AuditReportItem, MetroStationExit } from '../data/stations';
-import { ANALYSIS_STAGES, AnalysingScreen, ResultScreen } from './AuditScreens';
+import { ANALYSIS_STAGES, AnalysingScreen, ResultScreen, grabHazardPhotos } from './AuditScreens';
 import { CheckIcon, CloseIcon, FlashIcon, FlipIcon, GeminiSpark, UploadIcon } from './icons';
 
 interface RecordTabProps {
@@ -350,7 +350,8 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     if (savedRef.current) return savedRef.current;
     const report = createReport();
     if (!report) return null;
-    savedRef.current = await onSaveReport(report);
+    const photos = previewUrl ? await grabHazardPhotos(previewUrl, report.hazards ?? []) : [];
+    savedRef.current = await onSaveReport({ ...report, photos });
     return savedRef.current;
   }
 

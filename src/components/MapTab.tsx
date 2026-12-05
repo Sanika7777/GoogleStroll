@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useConfig } from '../data/api';
 import type { AffectedGroup } from '../data/analysis';
+import type { StationAlert } from '../data/alerts';
 import { relativeDay } from '../data/mobile';
+import { exitScore } from '../data/score';
 import { METRO_LINES, METRO_STATIONS, type AuditReportItem, type MappedHazard, type MetroStation, type MetroStationExit } from '../data/stations';
 import { ArrowIcon, CheckIcon, GeminiNote, GeminiSpark, LocateIcon, SearchIcon, formatClip, severity } from './icons';
 
@@ -16,7 +18,13 @@ interface MapTabProps {
   onOpenExit: (stationId: string) => void;
   onMarkFixed: (hazardId: string) => void;
   onConfirmHazard: (hazardId: string) => void;
+  alerts?: StationAlert[];
 }
+
+const bestOf = (scores: Array<number | null>) => {
+  const open = scores.filter((n): n is number => n !== null);
+  return open.length ? Math.max(...open) : undefined;
+};
 
 const FILTERS: Array<['all' | AffectedGroup, string]> = [
   ['all', 'All hazards'],
@@ -72,7 +80,7 @@ function stationHtml({ station, score, open, colors }: StationPin) {
 
 const NEAR_ZOOM = 15;
 
-export function MapTab({ stations, hazards, reports, selectedStationId, onSelectStation, onOpenExit, onMarkFixed, onConfirmHazard }: MapTabProps) {
+export function MapTab({ stations, hazards, reports, alerts = [], selectedStationId, onSelectStation, onOpenExit, onMarkFixed, onConfirmHazard }: MapTabProps) {
   const config = useConfig();
   const mapEl = useRef<HTMLDivElement>(null);
   const mapRef = useRef<google.maps.Map | null>(null);
@@ -100,11 +108,12 @@ export function MapTab({ stations, hazards, reports, selectedStationId, onSelect
     () =>
       METRO_STATIONS.map((station) => ({
         station,
-        score: reports.find((r) => r.stationName === station.name && r.walkabilityScore !== undefined)?.walkabilityScore,
+        // A station is as good as its best exit, since that is the one people can choose.
+        score: bestOf(stations.filter((e) => e.stationName === station.name).map((e) => exitScore(e, reports, alerts).score)),
         open: hazards.filter((h) => h.stationName === station.name && !h.isFixed).length,
         colors: station.lines.map((line) => METRO_LINES.find((l) => l.name === line)!.color),
       })),
-    [reports, hazards],
+    [reports, hazards, alerts, stations],
   );
 
   function tapStation(name: string) {

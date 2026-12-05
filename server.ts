@@ -10,8 +10,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AFFECTED_GROUPS, MAX_VIDEO_DURATION_SECONDS, MAX_VIDEO_SIZE_BYTES, validateAnalysisResult } from './src/data/analysis.js';
+import { ALERT_HOURS, ALERT_KINDS, WORKING_VOTES_NEEDED, type AlertKind, type StationAlert } from './src/data/alerts.js';
 import { AUTHORITIES, complaintBody, type Authority, type ComplaintDraft } from './src/data/complaint.js';
 import { METRO_STATIONS, PUNE_METRO_EXITS, type AuditReportItem } from './src/data/stations.js';
+import { exitScore } from './src/data/score.js';
 import { getVideoDurationSeconds } from './src/data/video.js';
 import { spokenLanguage } from './src/data/voice.js';
 
@@ -101,6 +103,10 @@ app.get(['/__/auth/*', '/__/firebase/*'], route(async (request, response) => {
   response.send(Buffer.from(await upstream.arrayBuffer()));
 }));
 
+/** Comma-separated Google account emails allowed to open /admin (Cloud Run env ADMIN_EMAILS). */
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+const isAdmin = (user: SignedInUser) => ADMIN_EMAILS.includes(user.email.toLowerCase());
+
 /* Profile: created on first sign-in, preferences follow the user across devices. */
 app.post('/api/me', requireUser, route(async (request, response) => {
   const user = userOf(request);
@@ -109,7 +115,7 @@ app.post('/api/me', requireUser, route(async (request, response) => {
   const now = new Date().toISOString();
   await ref.set({ name: user.name, email: user.email, picture: user.picture, lastSeenAt: now, ...(snapshot.exists ? {} : { createdAt: now, preferences: ['wheelchair'] }) }, { merge: true });
   const preferences = snapshot.exists ? snapshot.get('preferences') : ['wheelchair'];
-  response.json({ preferences: Array.isArray(preferences) ? preferences : ['wheelchair'] });
+  response.json({ preferences: Array.isArray(preferences) ? preferences : ['wheelchair'], admin: isAdmin(user) });
 }));
 
 app.put('/api/me', requireUser, route(async (request, response) => {
@@ -123,9 +129,16 @@ app.put('/api/me', requireUser, route(async (request, response) => {
 
 app.delete('/api/me', requireUser, route(async (request, response) => {
   const { uid } = userOf(request);
-  const mine = await db!.collection('reports').where('uid', '==', uid).get();
+  const [mine, alerts] = await Promise.all([
+    db!.collection('reports').where('uid', '==', uid).get(),
+    db!.collection('alerts').where('uid', '==', uid).get(),
+  ]);
   const batch = db!.batch();
-  mine.docs.forEach((doc) => batch.delete(doc.ref));
+  alerts.docs.forEach((doc) => batch.delete(doc.ref));
+  mine.docs.forEach((doc) => {
+    batch.delete(doc.ref);
+    batch.delete(db!.collection('photos').doc(doc.id));
+  });
   batch.delete(db!.collection('users').doc(uid));
   await batch.commit();
   await getAuth().deleteUser(uid);
@@ -145,8 +158,13 @@ interface StoredReport {
   createdAt: string;
   recordedAt: string;
   clipDurationSeconds: number;
-  status: 'Submitted' | 'Sent';
+  /** Seen = the authority replied to the complaint email (found in the reporter's Gmail). */
+  status: 'Submitted' | 'Sent' | 'Seen';
   recipient: 'PMC' | 'Maha Metro';
+  sentAt?: string;
+  sentTo?: Authority;
+  repliedAt?: string;
+  threadId?: string; // Gmail thread of the complaint; only its reporter ever sees it
   walkabilityScore: number;
   summary: string;
   hazards: AuditReportItem['hazards'];
@@ -165,9 +183,10 @@ function toClient(id: string, report: StoredReport, viewer: string): AuditReport
     .map((_, i) => report.fixedBy?.[i] ?? [])
     .flatMap((votes, i) => (votes.includes(report.uid) || votes.length >= FIXED_VOTES_NEEDED ? [`${id}-hazard-${i}`] : []));
   const status = hazards.length && fixedHazardIds.length === hazards.length ? 'Fixed' : fixedHazardIds.length ? 'In progress' : report.status;
-  const { uid, confirmedBy, fixedBy, hazardCount: _count, ...rest } = report;
+  const { uid, confirmedBy, fixedBy, hazardCount: _count, threadId, ...rest } = report;
   return {
     ...rest,
+    ...(uid === viewer && threadId ? { threadId } : {}),
     id,
     status,
     fixedHazardIds,
@@ -196,6 +215,21 @@ app.get('/api/reports', requireUser, route(async (request, response) => {
   const snapshot = await db!.collection('reports').orderBy('createdAt', 'desc').limit(300).get();
   const viewer = userOf(request).uid;
   response.json({ reports: snapshot.docs.map((doc) => toClient(doc.id, doc.data() as StoredReport, viewer)) });
+}));
+
+/** Up to 4 JPEG frames (base64, no data: prefix) grabbed in the browser at hazard timestamps.
+ *  200 KB each keeps the photos doc under Firestore's 1 MiB limit. Bad entries are dropped. */
+function cleanPhotos(input: unknown): Array<{ timestamp_sec: number; type: string; data: string }> {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((p) => p && typeof p.data === 'string' && p.data.startsWith('/9j/') && p.data.length <= 200_000 && /^[A-Za-z0-9+/=]+$/.test(p.data))
+    .slice(0, 4)
+    .map((p) => ({ timestamp_sec: Math.max(0, Number(p.timestamp_sec) || 0), type: String(p.type ?? 'Hazard').slice(0, 80), data: p.data }));
+}
+
+app.get('/api/reports/:id/photos', requireUser, route(async (request, response) => {
+  const snapshot = await db!.collection('photos').doc(request.params.id).get();
+  response.json({ photos: snapshot.exists ? snapshot.get('photos') : [] });
 }));
 
 app.post('/api/reports', requireUser, rateLimit, route(async (request, response) => {
@@ -247,6 +281,9 @@ app.post('/api/reports', requireUser, rateLimit, route(async (request, response)
     lng,
   };
   const ref = await db!.collection('reports').add(report);
+  // Hazard frames live in their own doc so the 300-report map feed stays small.
+  const photos = cleanPhotos(body.photos);
+  if (photos.length) await db!.collection('photos').doc(ref.id).set({ uid: user.uid, photos });
   response.status(201).json({ report: toClient(ref.id, report, user.uid) });
 }));
 
@@ -254,7 +291,7 @@ app.delete('/api/reports/:id', requireUser, route(async (request, response) => {
   const ref = db!.collection('reports').doc(request.params.id);
   const snapshot = await ref.get();
   if (!snapshot.exists || snapshot.get('uid') !== userOf(request).uid) return respondError(response, 404, 'NOT_FOUND', 'Report not found.');
-  await ref.delete();
+  await Promise.all([ref.delete(), db!.collection('photos').doc(ref.id).delete()]);
   response.json({ ok: true });
 }));
 
@@ -263,8 +300,27 @@ app.post('/api/reports/:id/sent', requireUser, route(async (request, response) =
   const ref = db!.collection('reports').doc(request.params.id);
   const snapshot = await ref.get();
   if (!snapshot.exists || snapshot.get('uid') !== userOf(request).uid) return respondError(response, 404, 'NOT_FOUND', 'Report not found.');
-  await ref.update({ status: 'Sent' });
-  response.json({ ok: true });
+  const { threadId, authority } = request.body ?? {};
+  await ref.update({
+    ...(snapshot.get('status') === 'Seen' ? {} : { status: 'Sent' }),
+    sentAt: snapshot.get('sentAt') ?? new Date().toISOString(),
+    ...(authority === 'PMC' || authority === 'Maha Metro' ? { sentTo: authority } : {}),
+    ...(typeof threadId === 'string' && /^[0-9a-f]{1,32}$/.test(threadId) ? { threadId } : {}),
+  });
+  const updated = await ref.get();
+  response.json({ report: toClient(updated.id, updated.data() as StoredReport, userOf(request).uid) });
+}));
+
+// The reporter's browser found the authority's reply in their Gmail thread. Only the date is stored, never the mail.
+app.post('/api/reports/:id/reply', requireUser, route(async (request, response) => {
+  const ref = db!.collection('reports').doc(request.params.id);
+  const snapshot = await ref.get();
+  if (!snapshot.exists || snapshot.get('uid') !== userOf(request).uid) return respondError(response, 404, 'NOT_FOUND', 'Report not found.');
+  const at = new Date(String(request.body?.repliedAt ?? ''));
+  if (Number.isNaN(at.getTime()) || at.getTime() > Date.now() + 60_000) return respondError(response, 400, 'INVALID_DATE', 'The reply date is invalid.');
+  await ref.update({ status: 'Seen', repliedAt: at.toISOString() });
+  const updated = await ref.get();
+  response.json({ report: toClient(updated.id, updated.data() as StoredReport, userOf(request).uid) });
 }));
 
 // "Still broken" / "It's fixed": one vote per person per hazard.
@@ -279,6 +335,158 @@ app.post('/api/reports/:id/hazards/:index/:vote(confirm|fixed)', requireUser, ro
   await ref.update({ [`${field}.${index}`]: FieldValue.arrayUnion(userOf(request).uid) });
   const updated = await ref.get();
   response.json({ report: toClient(updated.id, updated.data() as StoredReport, userOf(request).uid) });
+}));
+
+/* ───────────── Admin: who is using Stroll ─────────────
+ * "Active" = opened the app (POST /api/me stamps lastSeenAt on every launch). */
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+const dayOf = (iso: string) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+app.get('/api/admin/stats', requireUser, route(async (request, response) => {
+  if (!isAdmin(userOf(request))) return respondError(response, 403, 'FORBIDDEN', 'This page is for Stroll admins.');
+  const users = db!.collection('users');
+  const [total, day, week, month, recent, newUsers, reports, liveAlerts] = await Promise.all([
+    users.count().get(),
+    users.where('lastSeenAt', '>=', daysAgo(1)).count().get(),
+    users.where('lastSeenAt', '>=', daysAgo(7)).count().get(),
+    users.where('lastSeenAt', '>=', daysAgo(30)).count().get(),
+    users.orderBy('lastSeenAt', 'desc').limit(50).get(),
+    users.where('createdAt', '>=', daysAgo(14)).get(),
+    // ponytail: newest 1000 reports; switch to count aggregations past that.
+    db!.collection('reports').orderBy('createdAt', 'desc').limit(1000).get(),
+    db!.collection('alerts').where('expiresAt', '>', new Date().toISOString()).count().get(),
+  ]);
+  const all = reports.docs.map((d) => ({ uid: d.get('uid') as string, ...toClient(d.id, d.data() as StoredReport, '') }));
+  const days = Array.from({ length: 14 }, (_, i) => dayOf(daysAgo(13 - i)));
+  const perDay = (dates: string[]) => days.map((date) => ({ date, count: dates.filter((d) => dayOf(d) === date).length }));
+  const auditsBy = new Map<string, number>();
+  all.forEach((r) => auditsBy.set(r.uid, (auditsBy.get(r.uid) ?? 0) + 1));
+  response.json({
+    users: { total: total.data().count, active1d: day.data().count, active7d: week.data().count, active30d: month.data().count },
+    reports: {
+      total: all.length,
+      hazards: all.reduce((n, r) => n + (r.hazards?.length ?? 0), 0),
+      fixed: all.reduce((n, r) => n + (r.fixedHazardIds?.length ?? 0), 0),
+      emailed: all.filter((r) => r.sentAt || r.status === 'Sent' || r.status === 'Seen').length,
+      replied: all.filter((r) => r.repliedAt).length,
+    },
+    liveAlerts: liveAlerts.data().count,
+    signupsPerDay: perDay(newUsers.docs.map((d) => d.get('createdAt'))),
+    auditsPerDay: perDay(all.map((r) => r.createdAt)),
+    recentUsers: recent.docs.map((d) => ({ name: d.get('name') ?? '', email: d.get('email') ?? '', createdAt: d.get('createdAt') ?? '', lastSeenAt: d.get('lastSeenAt') ?? '', audits: auditsBy.get(d.id) ?? 0 })),
+  });
+}));
+
+/* ───────────── Public dashboard for PMC and Maha Metro ─────────────
+ * Open hazards ranked by priority, with no names or accounts: only places and findings. */
+let dashboardCache: { at: number; body: unknown } | null = null;
+app.get('/api/dashboard', route(async (_request, response) => {
+  if (!db) return response.json({ exits: [], alerts: [] });
+  if (!dashboardCache || Date.now() - dashboardCache.at > 60_000) {
+    const [reports, alerts] = await Promise.all([
+      db.collection('reports').orderBy('createdAt', 'desc').limit(1000).get(),
+      activeAlerts(),
+    ]);
+    const all = reports.docs.map((d) => toClient(d.id, d.data() as StoredReport, ''));
+    const liveAlerts = alerts.map((a) => ({ exitId: a.data.exitId, kind: a.data.kind }));
+    const exits = PUNE_METRO_EXITS.flatMap((exit) => {
+      const latest = all.find((r) => r.stationId === exit.id);
+      if (!latest) return [];
+      const open = (latest.hazards ?? []).filter((_, i) => !latest.fixedHazardIds?.includes(`${latest.id}-hazard-${i}`));
+      return [{
+        exitId: exit.id, station: exit.stationName, exit: exit.exitLabel, line: exit.line, lat: exit.lat, lng: exit.lng,
+        score: exitScore(exit, all, liveAlerts).score,
+        audits: all.filter((r) => r.stationId === exit.id).length,
+        lastAudit: latest.createdAt,
+        authority: latest.sentTo ?? latest.recipient ?? 'PMC',
+        emailedAt: latest.sentAt ?? null,
+        repliedAt: latest.repliedAt ?? null,
+        fixed: latest.fixedHazardIds?.length ?? 0,
+        // Severity, boosted by independent "still broken" confirmations.
+        priority: open.reduce((n, h) => n + h.severity * (1 + Math.min(h.confirmations ?? 0, 3)), 0),
+        open: open.map((h) => ({ type: h.type, severity: h.severity, affects: h.affects, confirmations: h.confirmations ?? 0, description: h.description })),
+      }];
+    }).sort((a, b) => b.priority - a.priority);
+    dashboardCache = {
+      at: Date.now(),
+      body: { generatedAt: new Date().toISOString(), exits, alerts: alerts.map((a) => ({ station: a.data.stationName, exit: a.data.exitLabel, kind: a.data.kind, note: a.data.note, since: a.data.createdAt, stillOut: a.data.stillOutBy.length })) },
+    };
+  }
+  response.setHeader('Cache-Control', 'public, max-age=60');
+  response.json(dashboardCache.body);
+}));
+
+/* ───────────── Access alerts: lifts, escalators, closed exits ─────────────
+ * Commuter-posted and short-lived: an alert expires ALERT_HOURS after its last "still out". */
+interface StoredAlert {
+  uid: string;
+  authorName: string;
+  exitId: string;
+  stationName: string;
+  exitLabel: string;
+  kind: AlertKind;
+  note: string;
+  createdAt: string;
+  expiresAt: string;
+  stillOutBy: string[];
+  workingBy: string[];
+}
+
+const alertToClient = (id: string, a: StoredAlert, viewer: string): StationAlert => ({
+  id, exitId: a.exitId, stationName: a.stationName, exitLabel: a.exitLabel, kind: a.kind, note: a.note,
+  createdAt: a.createdAt, expiresAt: a.expiresAt, authorName: a.authorName, mine: a.uid === viewer, stillOut: a.stillOutBy.length,
+});
+const alertExpiry = () => new Date(Date.now() + ALERT_HOURS * 3_600_000).toISOString();
+// ponytail: every active alert to every client; fine for one city's metro, filter by station past a few hundred.
+const activeAlerts = async () =>
+  (await db!.collection('alerts').where('expiresAt', '>', new Date().toISOString()).get()).docs.map((d) => ({ id: d.id, data: d.data() as StoredAlert }));
+
+app.get('/api/alerts', requireUser, route(async (request, response) => {
+  const viewer = userOf(request).uid;
+  const [active, mine] = await Promise.all([activeAlerts(), db!.collection('alerts').where('uid', '==', viewer).limit(100).get()]);
+  response.json({
+    alerts: active.map((a) => alertToClient(a.id, a.data, viewer)).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+    // Including expired ones, for the profile's activity history.
+    myAlerts: mine.docs.map((d) => alertToClient(d.id, d.data() as StoredAlert, viewer)),
+  });
+}));
+
+app.post('/api/alerts', requireUser, rateLimit, route(async (request, response) => {
+  const exit = PUNE_METRO_EXITS.find((e) => e.id === request.body?.exitId);
+  const kind = request.body?.kind as AlertKind;
+  const note = typeof request.body?.note === 'string' ? request.body.note.trim().slice(0, 140) : '';
+  if (!exit || !(kind in ALERT_KINDS)) return respondError(response, 400, 'INVALID_ALERT', 'Pick an exit and what is wrong.');
+  const user = userOf(request);
+  // Same problem already posted: count this as a "still out" instead of a duplicate.
+  const existing = (await activeAlerts()).find((a) => a.data.exitId === exit.id && a.data.kind === kind);
+  if (existing) {
+    await db!.collection('alerts').doc(existing.id).update({ stillOutBy: FieldValue.arrayUnion(user.uid), expiresAt: alertExpiry() });
+    const updated = await db!.collection('alerts').doc(existing.id).get();
+    return response.json({ alert: alertToClient(updated.id, updated.data() as StoredAlert, user.uid) });
+  }
+  const alert: StoredAlert = {
+    uid: user.uid, authorName: user.name.split(' ')[0] || 'A commuter', exitId: exit.id, stationName: exit.stationName, exitLabel: exit.exitLabel,
+    kind, note, createdAt: new Date().toISOString(), expiresAt: alertExpiry(), stillOutBy: [], workingBy: [],
+  };
+  const ref = await db!.collection('alerts').add(alert);
+  response.status(201).json({ alert: alertToClient(ref.id, alert, user.uid) });
+}));
+
+app.post('/api/alerts/:id/:vote(still|working)', requireUser, route(async (request, response) => {
+  const ref = db!.collection('alerts').doc(request.params.id);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) return respondError(response, 404, 'NOT_FOUND', 'Alert not found.');
+  const alert = snapshot.data() as StoredAlert;
+  const { uid } = userOf(request);
+  if (request.params.vote === 'still') {
+    await ref.update({ stillOutBy: FieldValue.arrayUnion(uid), expiresAt: alertExpiry() });
+  } else {
+    const votes = new Set([...alert.workingBy, uid]);
+    const cleared = uid === alert.uid || votes.size >= WORKING_VOTES_NEEDED;
+    await ref.update({ workingBy: [...votes], ...(cleared ? { expiresAt: new Date().toISOString() } : {}) });
+  }
+  const updated = await ref.get();
+  response.json({ alert: alertToClient(updated.id, updated.data() as StoredAlert, uid) });
 }));
 
 /* ───────────── Gemini on Vertex AI + Cloud Storage ─────────────
@@ -604,12 +812,12 @@ const AGENT_TOOLS = [
   },
   {
     name: 'get_station_status',
-    description: 'Live community audit data for one Pune Metro station: every exit, its latest walkability score (0-100), open hazards and who they affect, and how many audits exist.',
+    description: 'Live community data for one Pune Metro station: every exit, its Stroll score (0-100: a baseline from public station facilities, minus open hazards, confirmations and lift alerts; null if not open yet), the latest Gemini footpath audit score, open hazards and who they affect, how many audits exist, and live access alerts (lift or escalator not working, exit closed) posted by commuters in the last day.',
     parametersJsonSchema: { type: 'object', properties: { station: { type: 'string', enum: STATION_NAMES } }, required: ['station'] },
   },
   {
     name: 'list_my_reports',
-    description: "The signed-in user's own reports: id, station, exit, score, hazards, status (Submitted, Sent, In progress, Fixed) and date.",
+    description: "The signed-in user's own reports: id, station, exit, score, hazards, status (Submitted, Sent, Seen = authority replied, In progress, Fixed), when the complaint was emailed and when the authority replied.",
   },
   {
     name: 'search_web',
@@ -651,6 +859,7 @@ Reply in the language the user used (English, Marathi or Hindi; Devanagari for M
 Use tools for every fact about stations, scores, hazards, reports and helplines; never invent numbers, scores, addresses or phone numbers. If a tool returns no data, say so plainly.
 Station names must be one of: ${STATION_NAMES.join(', ')}.
 Contacts you may state without searching: PMC CARE ${AUTHORITIES.PMC.phone}, ${AUTHORITIES.PMC.email}; Maha Metro Pune ${AUTHORITIES['Maha Metro'].phone}, ${AUTHORITIES['Maha Metro'].email}.
+If an exit has access_alerts (lift or escalator out, exit closed), say so first and recommend another exit of the same station without alerts, especially for wheelchair users, elderly people and prams.
 When the user wants to act (report, record, send, see something), call the matching action tool so they get a button, then tell them what you prepared. You cannot send anything yourself; the user taps Send.`;
 }
 
@@ -661,6 +870,13 @@ async function runAgentTool(name: string, args: Record<string, unknown>, user: S
       .map((d) => toClient(d.id, d.data() as StoredReport, user.uid))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const openHazards = (r: AuditReportItem) => (r.hazards ?? []).filter((_, i) => !r.fixedHazardIds?.includes(`${r.id}-hazard-${i}`));
+  const now = new Date().toISOString();
+  const alertsAt = async (station: string) =>
+    (await db!.collection('alerts').where('stationName', '==', station).limit(50).get()).docs
+      .map((d) => d.data() as StoredAlert)
+      .filter((a) => a.expiresAt > now);
+  const alertSummary = (alerts: StoredAlert[], exitId: string) =>
+    alerts.filter((a) => a.exitId === exitId).map((a) => ({ problem: ALERT_KINDS[a.kind], note: a.note || null, reported: a.createdAt, still_out_votes: a.stillOutBy.length }));
 
   switch (name) {
     case 'find_nearest_exits': {
@@ -669,15 +885,16 @@ async function runAgentTool(name: string, args: Record<string, unknown>, user: S
       const nearest = [...PUNE_METRO_EXITS].sort((a, b) => metresBetween(where, a) - metresBetween(where, b)).slice(0, limit);
       return {
         exits: await Promise.all(nearest.map(async (e) => {
-          const latest = (await reportsAt(e.stationName)).find((r) => r.stationId === e.id);
-          return { station: e.stationName, exit: e.exitLabel, metres_away: metresBetween(where, e), latest_score: latest?.walkabilityScore ?? null, open_hazards: latest ? openHazards(latest).length : null };
+          const [reports, alerts] = await Promise.all([reportsAt(e.stationName), alertsAt(e.stationName)]);
+          const latest = reports.find((r) => r.stationId === e.id);
+          return { station: e.stationName, exit: e.exitLabel, metres_away: metresBetween(where, e), stroll_score: exitScore(e, reports, alerts).score, audited: Boolean(latest), open_hazards: latest ? openHazards(latest).length : null, access_alerts: alertSummary(alerts, e.id) };
         })),
       };
     }
     case 'get_station_status': {
       const station = String(args.station);
       if (!STATION_NAMES.includes(station)) return { error: 'Unknown station.' };
-      const reports = await reportsAt(station);
+      const [reports, alerts] = await Promise.all([reportsAt(station), alertsAt(station)]);
       return {
         station,
         lines: METRO_STATIONS.find((s) => s.name === station)?.lines,
@@ -687,10 +904,12 @@ async function runAgentTool(name: string, args: Record<string, unknown>, user: S
           return {
             exit: e.exitLabel,
             audits: mine.length,
-            latest_score: latest?.walkabilityScore ?? null,
+            stroll_score: exitScore(e, reports, alerts).score,
+            latest_audit_score: latest?.walkabilityScore ?? null,
             last_audited: latest?.recordedAt ?? null,
             summary: latest?.summary ?? null,
             open_hazards: latest ? openHazards(latest).map((h) => ({ type: h.type, severity: h.severity, affects: h.affects, confirmations: h.confirmations })) : [],
+            access_alerts: alertSummary(alerts, e.id),
           };
         }),
       };
@@ -699,7 +918,7 @@ async function runAgentTool(name: string, args: Record<string, unknown>, user: S
       const mine = (await db!.collection('reports').where('uid', '==', user.uid).limit(50).get()).docs
         .map((d) => toClient(d.id, d.data() as StoredReport, user.uid))
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      return { reports: mine.map((r) => ({ id: r.id, station: r.stationName, exit: r.exitLabel, score: r.walkabilityScore, status: r.status, recorded: r.recordedAt, hazards: (r.hazards ?? []).map((h) => h.type) })) };
+      return { reports: mine.map((r) => ({ id: r.id, station: r.stationName, exit: r.exitLabel, score: r.walkabilityScore, status: r.status, recorded: r.recordedAt, emailed: r.sentAt ?? null, authority_replied: r.repliedAt ?? null, hazards: (r.hazards ?? []).map((h) => h.type) })) };
     }
     case 'search_web': {
       const result = await generate({

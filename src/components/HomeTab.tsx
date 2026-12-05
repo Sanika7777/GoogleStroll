@@ -1,14 +1,17 @@
 import type { User } from 'firebase/auth';
 import { useEffect, useState } from 'react';
-import { ACCESSIBILITY_PREFERENCES, formatDistance } from '../data/mobile';
+import { ALERT_KINDS, type StationAlert } from '../data/alerts';
+import { ACCESSIBILITY_PREFERENCES, formatDistance, timeAgo } from '../data/mobile';
 import { METRO_LINES, PUNE_METRO_EXITS, shortExit, type AuditReportItem, type MetroStationExit } from '../data/stations';
 import { ArrowIcon, CheckIcon, GeminiSpark, GoogleSpark, PinIcon, VideoIcon, tone } from './icons';
 import { ScoreRing } from './ScoreRing';
+import { exitScore } from '../data/score';
 
 interface HomeTabProps {
   user: User;
   /** Everyone's reports, newest first. */
   reports: AuditReportItem[];
+  alerts?: StationAlert[];
   preferences: string[];
   onTogglePreference: (id: string) => void;
   onAudit: (stationId: string) => void;
@@ -24,10 +27,6 @@ const DEFAULT_IDS = ['civil-court-exit-b', 'shivajinagar-exit-a', 'budhwar-peth-
 const metres = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
   Math.round(Math.hypot(a.lat - b.lat, (a.lng - b.lng) * Math.cos((a.lat * Math.PI) / 180)) * 111_320);
 
-function openHazards(report: AuditReportItem) {
-  return (report.hazards ?? []).filter((_, i) => !report.fixedHazardIds?.includes(`${report.id}-hazard-${i}`)).length;
-}
-
 const lineColor = (line: string) => METRO_LINES.find((l) => l.name === line)?.color ?? '#444746';
 
 function greeting(now = new Date()) {
@@ -35,7 +34,7 @@ function greeting(now = new Date()) {
   return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 }
 
-export function HomeTab({ user, reports, preferences, onTogglePreference, onAudit, onDetails, onSeeMap, onOpenProfile, onAsk }: HomeTabProps) {
+export function HomeTab({ user, reports, alerts = [], preferences, onTogglePreference, onAudit, onDetails, onSeeMap, onOpenProfile, onAsk }: HomeTabProps) {
   const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
 
@@ -60,7 +59,8 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
 
   const scoreFor = (id: string) => {
     const latest = reports.find((r) => r.stationId === id);
-    return { score: latest?.walkabilityScore, open: latest ? openHazards(latest) : 0, summary: latest?.summary };
+    const live = exitScore(PUNE_METRO_EXITS.find((e) => e.id === id)!, reports, alerts);
+    return { score: live.score ?? undefined, open: live.openHazards, summary: latest?.summary, audited: Boolean(latest) };
   };
   const main = scoreFor(station.id);
   const firstName = user.displayName?.split(' ')[0] ?? '';
@@ -122,6 +122,11 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
           </div>
           <ScoreRing score={main.score} size={84} />
         </div>
+        {alerts.filter((a) => a.exitId === station.id).map((a) => (
+          <button key={a.id} type="button" onClick={() => onDetails(station.id)} className="flex items-center gap-2 self-start rounded-full bg-[#FCE8E6] px-3 py-1.5 text-left text-[13px] font-semibold text-[#B3261E]">
+            <span className="h-2 w-2 shrink-0 rounded-full bg-[#EA4335]" /> {ALERT_KINDS[a.kind]} · {timeAgo(a.createdAt)}
+          </button>
+        ))}
         {mainTone && (
           <span className="self-start rounded-full px-3 py-1 text-[13px] font-semibold" style={{ background: mainTone.bg, color: mainTone.text }}>
             {mainTone.word} · {main.open} open hazard{main.open === 1 ? '' : 's'}
@@ -131,13 +136,13 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
           <GeminiSpark className="mt-px" />
           <p className="text-[13px] leading-[1.45]">
             {main.summary ?? (
-              <><span className="font-semibold">Not audited yet.</span> Film 30 seconds of the footpath from this exit and Gemini scores it out of 100, hazard by hazard.</>
+              <><span className="font-semibold">Not audited yet.</span> The score is a starting estimate from Maha Metro facilities and station data. Film 30 seconds of the footpath and Gemini checks it hazard by hazard.</>
             )}
           </p>
         </div>
         <div className="flex gap-2.5">
           <button type="button" onClick={() => onAudit(station.id)} className="flex h-12 flex-1 items-center justify-center gap-2 rounded-full bg-primary text-[15px] font-semibold text-white active:bg-[#0842a0]">
-            <VideoIcon size={18} /> {main.score === undefined ? 'Be the first to audit' : 'Audit this exit'}
+            <VideoIcon size={18} /> {main.audited ? 'Audit this exit' : 'Be the first to audit'}
           </button>
           <button type="button" onClick={() => onDetails(station.id)} className="h-12 rounded-full border border-outline bg-white px-5 text-[15px] font-semibold text-primary">Details</button>
         </div>
@@ -170,7 +175,7 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           {nearby.map((exit, i) => {
-            const { score } = scoreFor(exit.id);
+            const { score, audited } = scoreFor(exit.id);
             const exitTone = score === undefined ? null : tone(score);
             return (
               <button key={exit.id} type="button" onClick={() => onDetails(exit.id)} className="card-ring flex flex-col gap-2 rounded-[24px] bg-white p-4 text-left">
@@ -181,7 +186,7 @@ export function HomeTab({ user, reports, preferences, onTogglePreference, onAudi
                   <span className="text-[40px] font-black leading-none tracking-[-1.5px]" style={{ color: exitTone?.text }}>{score}</span>
                 )}
                 <span className="text-[15px] font-bold leading-tight">{exit.stationName} · {shortExit(exit.exitLabel)}</span>
-                <span className="text-[12px] text-muted">{exitTone ? exitTone.word : 'Not audited'}{here ? ` · ${formatDistance(metres(here, exit))}` : ''}</span>
+                <span className="text-[12px] text-muted">{exitTone ? `${exitTone.word}${audited ? '' : ' · estimate'}` : 'Not open yet'}{here ? ` · ${formatDistance(metres(here, exit))}` : ''}</span>
               </button>
             );
           })}

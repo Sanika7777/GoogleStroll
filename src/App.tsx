@@ -9,7 +9,8 @@ import { MapTab } from './components/MapTab';
 import { ProfileSheet } from './components/ProfileSheet';
 import { RecordTab } from './components/RecordTab';
 import { ReportsTab } from './components/ReportsTab';
-import { api, type AgentAction } from './data/api';
+import { api, fetchAlerts, postAlert, voteAlert, type AgentAction } from './data/api';
+import type { AlertKind, StationAlert } from './data/alerts';
 import { mapReportsToHazards } from './data/demo';
 import { PUNE_METRO_EXITS, type AuditReportItem, type TabId } from './data/stations';
 
@@ -29,6 +30,8 @@ export default function App({ user }: { user: User }) {
   const [complaintReport, setComplaintReport] = useState<AuditReportItem | null>(null);
   const [showProfile, setShowProfile] = useState(false);
   const [showAgent, setShowAgent] = useState(false);
+  const [alerts, setAlerts] = useState<StationAlert[]>([]);
+  const [myAlerts, setMyAlerts] = useState<StationAlert[]>([]);
 
   const myReports = useMemo(() => serverReports.filter((r) => r.mine), [serverReports]);
   const mapReports = serverReports; // everyone's reports, newest first
@@ -41,6 +44,7 @@ export default function App({ user }: { user: User }) {
   useEffect(() => {
     api<{ preferences: string[] }>('POST', '/api/me').then((me) => setPreferences(me.preferences)).catch(fail);
     api<{ reports: AuditReportItem[] }>('GET', '/api/reports').then((r) => setServerReports(r.reports)).catch(fail);
+    fetchAlerts().then((r) => { setAlerts(r.alerts); setMyAlerts(r.myAlerts); }).catch(fail);
   }, []);
 
   useEffect(() => {
@@ -77,10 +81,19 @@ export default function App({ user }: { user: User }) {
       .catch(fail);
   }
 
-  function handleComplaintSent(report: AuditReportItem) {
-    if (!report.mine || report.status !== 'Submitted') return;
-    api('POST', `/api/reports/${report.id}/sent`).then(() => replaceReport({ ...report, status: 'Sent' })).catch(fail);
+  function handleComplaintSent(report: AuditReportItem, authority: 'PMC' | 'Maha Metro', threadId?: string) {
+    if (!report.mine || (report.status !== 'Submitted' && !threadId)) return;
+    api<{ report: AuditReportItem }>('POST', `/api/reports/${report.id}/sent`, { authority, threadId }).then((r) => replaceReport(r.report)).catch(fail);
   }
+
+  // Alerts: replace the one that changed; drop it once it has expired (cleared as working).
+  function upsertAlert(alert: StationAlert) {
+    const live = alert.expiresAt > new Date().toISOString();
+    setAlerts((current) => [...(live ? [alert] : []), ...current.filter((a) => a.id !== alert.id)]);
+    if (alert.mine) setMyAlerts((current) => [alert, ...current.filter((a) => a.id !== alert.id)]);
+  }
+  const reportAlert = (exitId: string, kind: AlertKind, note: string) => postAlert(exitId, kind, note).then(upsertAlert);
+  const alertVote = (id: string, vote: 'still' | 'working') => voteAlert(id, vote).then(upsertAlert).catch(fail);
 
   function handleAgentOpen(action: Extract<AgentAction, { type: 'open' }>) {
     setShowAgent(false);
@@ -88,9 +101,9 @@ export default function App({ user }: { user: User }) {
     setActiveTab(action.screen === 'exit' ? 'exits' : action.screen);
   }
 
-  function handleAgentEmailSent(reportId: string) {
+  function handleAgentEmailSent(reportId: string, threadId: string | undefined, authority: 'PMC' | 'Maha Metro') {
     const report = serverReports.find((r) => r.id === reportId);
-    if (report) handleComplaintSent(report);
+    if (report) handleComplaintSent(report, authority, threadId);
   }
 
   function handleAuditStation(stationId: string) {
@@ -125,6 +138,7 @@ export default function App({ user }: { user: User }) {
         <HomeTab
           user={user}
           reports={mapReports}
+          alerts={alerts}
           preferences={preferences}
           onTogglePreference={togglePreference}
           onAudit={handleAuditStation}
@@ -151,6 +165,7 @@ export default function App({ user }: { user: User }) {
           stations={PUNE_METRO_EXITS}
           hazards={hazards}
           reports={mapReports}
+          alerts={alerts}
           selectedStationId={selectedStationId}
           preferences={preferences}
           onSelectStation={setSelectedStationId}
@@ -177,6 +192,9 @@ export default function App({ user }: { user: User }) {
           selectedStationId={selectedStationId}
           stations={PUNE_METRO_EXITS}
           reports={mapReports}
+          alerts={alerts}
+          onReportAlert={reportAlert}
+          onAlertVote={alertVote}
           onSelectStation={setSelectedStationId}
           onBack={() => setActiveTab('home')}
           onAudit={handleAuditStation}
@@ -188,10 +206,10 @@ export default function App({ user }: { user: User }) {
         <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
       )}
       {complaintReport && (
-        <ComplaintDialog report={complaintReport} onSent={() => handleComplaintSent(complaintReport)} onClose={() => setComplaintReport(null)} />
+        <ComplaintDialog report={complaintReport} onSent={(authority, threadId) => handleComplaintSent(complaintReport, authority, threadId)} onClose={() => setComplaintReport(null)} />
       )}
       {showAgent && <AgentSheet onClose={() => setShowAgent(false)} onOpen={handleAgentOpen} onEmailSent={handleAgentEmailSent} />}
-      {showProfile && <ProfileSheet user={user} reports={myReports} onClose={() => setShowProfile(false)} onError={fail} />}
+      {showProfile && <ProfileSheet user={user} reports={myReports} alerts={myAlerts} onReportUpdated={replaceReport} onClose={() => setShowProfile(false)} onError={fail} />}
     </div>
   );
 }

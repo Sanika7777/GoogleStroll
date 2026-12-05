@@ -3,6 +3,7 @@ import { visualiseFix } from '../data/api';
 import { AFFECTED_GROUPS, type AffectedGroup, type AnalysisResult, type HazardFinding } from '../data/analysis';
 import { AutoText, BackIcon, CheckIcon, GeminiSpark, ShareIcon, formatClip, formatWhen, severity, tone } from './icons';
 import { ScoreRing } from './ScoreRing';
+import type { ReportPhoto } from '../data/stations';
 
 export const ANALYSIS_STAGES = [
   'Checking this is a footpath video',
@@ -180,8 +181,8 @@ function useThumbnails(url: string | null, times: number[]) {
   return thumbs;
 }
 
-/** One frame of the clip as base64 JPEG (no data: prefix), longest side 768 px. */
-function grabFrame(url: string, t: number): Promise<string> {
+/** One frame of the clip as base64 JPEG (no data: prefix). */
+function grabFrame(url: string, t: number, maxSide = 768, quality = 0.85): Promise<string> {
   return new Promise((resolve, reject) => {
     const video = document.createElement('video');
     video.muted = true;
@@ -191,19 +192,38 @@ function grabFrame(url: string, t: number): Promise<string> {
     video.onerror = fail;
     video.onloadeddata = () => { video.currentTime = Math.max(0.05, t); };
     video.onseeked = () => {
-      const scale = Math.min(1, 768 / Math.max(video.videoWidth, video.videoHeight));
+      const scale = Math.min(1, maxSide / Math.max(video.videoWidth, video.videoHeight));
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(video.videoWidth * scale);
       canvas.height = Math.round(video.videoHeight * scale);
       const ctx = canvas.getContext('2d');
       if (!ctx || !canvas.width) return fail();
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      resolve(canvas.toDataURL('image/jpeg', 0.85).split(',')[1]);
+      resolve(canvas.toDataURL('image/jpeg', quality).split(',')[1]);
       video.removeAttribute('src');
       video.load();
     };
     video.src = url;
   });
+}
+
+/** The clip's main images for the complaint email: one frame per most severe hazard (max 4).
+ *  Best effort: a frame that fails or hangs is skipped so saving never blocks on it. */
+export async function grabHazardPhotos(url: string, hazards: HazardFinding[]): Promise<ReportPhoto[]> {
+  const picked = [...hazards]
+    .sort((a, b) => b.severity - a.severity || a.timestamp_sec - b.timestamp_sec)
+    .filter((h, i, all) => all.findIndex((o) => Math.round(o.timestamp_sec) === Math.round(h.timestamp_sec)) === i)
+    .slice(0, 4);
+  const photos: ReportPhoto[] = [];
+  for (const h of picked) {
+    const timeout = new Promise<never>((_, reject) => window.setTimeout(() => reject(new Error('timeout')), 4000));
+    try {
+      photos.push({ timestamp_sec: h.timestamp_sec, type: h.type, data: await Promise.race([grabFrame(url, h.timestamp_sec, 900, 0.7), timeout]) });
+    } catch {
+      /* skip this frame */
+    }
+  }
+  return photos;
 }
 
 type Fix = { state: 'loading' } | { state: 'done'; before: string; after: string } | { state: 'error'; message: string };

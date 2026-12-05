@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { askAgent, sendWithGmail, type AgentAction } from '../data/api';
+import { askAgent, fetchReportPhotos, sendWithGmail, type AgentAction } from '../data/api';
 import { speak, stopSpeaking, unlockAudio } from '../data/voice';
 import { ArrowIcon, CheckIcon, CloseIcon, GeminiSpark, SpeakerIcon } from './icons';
 
@@ -13,7 +13,7 @@ interface Message {
 interface AgentSheetProps {
   onClose: () => void;
   onOpen: (action: Extract<AgentAction, { type: 'open' }>) => void;
-  onEmailSent: (reportId: string) => void;
+  onEmailSent: (reportId: string, threadId: string | undefined, authority: 'PMC' | 'Maha Metro') => void;
 }
 
 const SUGGESTIONS = [
@@ -43,15 +43,16 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function EmailCard({ action, onSent }: { action: Extract<AgentAction, { type: 'email' }>; onSent: () => void }) {
+function EmailCard({ action, onSent }: { action: Extract<AgentAction, { type: 'email' }>; onSent: (threadId: string | undefined) => void }) {
   const [state, setState] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
   const [open, setOpen] = useState(false);
   async function send() {
     setState('sending');
     try {
-      await sendWithGmail(action.to, action.subject, action.body);
+      const photos = await fetchReportPhotos(action.reportId).catch(() => []);
+      const threadId = await sendWithGmail(action.to, action.subject, action.body, photos);
       setState('sent');
-      onSent();
+      onSent(threadId);
     } catch {
       setState('error');
     }
@@ -204,7 +205,7 @@ export function AgentSheet({ onClose, onOpen, onEmailSent }: AgentSheetProps) {
                 action.type === 'open' ? (
                   <button key={j} type="button" onClick={() => onOpen(action)} className="flex h-11 items-center gap-1.5 self-start rounded-full bg-primary px-5 text-[14px] font-semibold text-white">{action.label} <ArrowIcon size={15} /></button>
                 ) : (
-                  <EmailCard key={j} action={action} onSent={() => onEmailSent(action.reportId)} />
+                  <EmailCard key={j} action={action} onSent={(threadId) => onEmailSent(action.reportId, threadId, action.authority)} />
                 ),
               )}
             </div>

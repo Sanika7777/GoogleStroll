@@ -13,7 +13,8 @@ import {
 import { useEffect, useState } from 'react';
 import { validateAnalysisResult, type AnalysisResult } from './analysis';
 import type { ComplaintDraft } from './complaint';
-import type { AuditReportItem } from './stations';
+import type { AlertKind, StationAlert } from './alerts';
+import type { AuditReportItem, ReportPhoto } from './stations';
 
 export interface RuntimeConfig {
   /** Browser key for the Maps JavaScript API (restrict it by HTTP referrer). */
@@ -208,44 +209,131 @@ export function askAgent(input: {
 /* ───────────── Send from the user's own Gmail ─────────────
  * Asks once for the gmail.send scope (send only: Stroll can't read mail), keeps the
  * short-lived token in memory, and calls the Gmail API straight from the browser. */
-let gmailToken: { value: string; expires: number } | null = null;
+const GMAIL_SEND = 'https://www.googleapis.com/auth/gmail.send';
+const GMAIL_READ = 'https://www.googleapis.com/auth/gmail.readonly';
+const gmailTokens = new Map<string, { value: string; expires: number }>();
 
-async function gmailAccessToken(): Promise<string> {
-  if (gmailToken && gmailToken.expires > Date.now()) return gmailToken.value;
+async function gmailAccessToken(scope = GMAIL_SEND): Promise<string> {
+  const cached = gmailTokens.get(scope);
+  if (cached && cached.expires > Date.now()) return cached.value;
   const user = (await firebaseAuth())?.currentUser;
   if (!user) throw new Error('Please sign in again.');
   const provider = new GoogleAuthProvider();
-  provider.addScope('https://www.googleapis.com/auth/gmail.send');
+  provider.addScope(scope);
   provider.setCustomParameters({ login_hint: user.email ?? '' });
   const result = await reauthenticateWithPopup(user, provider);
   const token = GoogleAuthProvider.credentialFromResult(result)?.accessToken;
   if (!token) throw new Error('Gmail permission was not granted.');
-  gmailToken = { value: token, expires: Date.now() + 50 * 60 * 1000 };
+  gmailTokens.set(scope, { value: token, expires: Date.now() + 50 * 60 * 1000 });
   return token;
 }
 
 const base64Utf8 = (text: string) => btoa(String.fromCharCode(...new TextEncoder().encode(text)));
 
-export async function sendWithGmail(to: string, subject: string, body: string): Promise<void> {
+export function fetchReportPhotos(reportId: string): Promise<ReportPhoto[]> {
+  return api<{ photos: ReportPhoto[] }>('GET', `/api/reports/${encodeURIComponent(reportId)}/photos`).then((r) => r.photos ?? []);
+}
+
+/** File name for an attached hazard frame, e.g. photo-1-broken-slab-0m12s.jpg */
+export const photoName = (p: ReportPhoto, i: number) =>
+  `photo-${i + 1}-${p.type.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'photo'}-${Math.floor(p.timestamp_sec / 60)}m${String(Math.floor(p.timestamp_sec) % 60).padStart(2, '0')}s.jpg`;
+
+const wrap76 = (b64: string) => b64.replace(/.{76}/g, '$&\r\n');
+
+/** Sends the complaint and returns its Gmail thread id, so replies can be found later. */
+export async function sendWithGmail(to: string, subject: string, body: string, photos: ReportPhoto[] = []): Promise<string | undefined> {
   const token = await gmailAccessToken();
+  const textPart = ['Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', wrap76(base64Utf8(body))];
+  const boundary = `stroll-${crypto.randomUUID()}`;
   const mime = [
     `To: ${to}`,
     `Subject: =?UTF-8?B?${base64Utf8(subject)}?=`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    base64Utf8(body).replace(/.{76}/g, '$&\r\n'),
+    ...(photos.length
+      ? [
+          `Content-Type: multipart/mixed; boundary="${boundary}"`,
+          '',
+          `--${boundary}`,
+          ...textPart,
+          ...photos.flatMap((p, i) => [
+            `--${boundary}`,
+            `Content-Type: image/jpeg; name="${photoName(p, i)}"`,
+            `Content-Disposition: attachment; filename="${photoName(p, i)}"`,
+            'Content-Transfer-Encoding: base64',
+            '',
+            wrap76(p.data),
+          ]),
+          `--${boundary}--`,
+        ]
+      : textPart),
   ].join('\r\n');
-  const raw = base64Utf8(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  // mime is pure ASCII by now; plain btoa avoids base64Utf8's argument spread, which overflows on photo-sized input.
+  const raw = btoa(mime).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const response = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ raw }),
   });
-  if (response.status === 401) gmailToken = null;
+  if (response.status === 401) gmailTokens.delete(GMAIL_SEND);
   if (!response.ok) throw new Error('Gmail could not send the email. Please try again.');
+  return ((await response.json().catch(() => ({}))) as { threadId?: string }).threadId;
 }
+
+export interface AuthorityMail {
+  id: string;
+  threadId: string;
+  from: string;
+  subject: string;
+  snippet: string;
+  date: string;
+}
+
+/** Senders whose mail counts as an official follow-up. */
+const AUTHORITY_DOMAINS = ['punecorporation.org', 'mahametro.org', 'punemetrorail.org'];
+
+/**
+ * Read-only look at the user's Gmail, in the browser (nothing is stored on our server except
+ * the reply date of a matched report): replies inside each complaint's thread, plus recent mail
+ * from PMC / Maha Metro domains (their ticket systems often reply from a new thread).
+ */
+export async function checkGmailFollowups(reports: AuditReportItem[]): Promise<{ replies: Array<{ reportId: string; at: string }>; inbox: AuthorityMail[] }> {
+  const token = await gmailAccessToken(GMAIL_READ);
+  const me = (await firebaseAuth())?.currentUser?.email?.toLowerCase() ?? '';
+  const gmail = async <T>(path: string): Promise<T> => {
+    const response = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, { headers: { Authorization: `Bearer ${token}` } });
+    if (response.status === 401) gmailTokens.delete(GMAIL_READ);
+    if (!response.ok) throw new Error('Could not read Gmail right now. Please try again.');
+    return response.json() as Promise<T>;
+  };
+  type Message = { id: string; threadId: string; internalDate: string; snippet?: string; payload?: { headers?: Array<{ name: string; value: string }> } };
+  const header = (m: Message, name: string) => m.payload?.headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+  const metadata = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject';
+
+  const replies = (
+    await Promise.all(
+      reports.filter((r) => r.threadId).map(async (r) => {
+        const thread = await gmail<{ messages?: Message[] }>(`threads/${r.threadId}?${metadata}`).catch(() => ({ messages: [] as Message[] }));
+        const reply = (thread.messages ?? []).find((m) => !header(m, 'From').toLowerCase().includes(me));
+        return reply ? [{ reportId: r.id, at: new Date(Number(reply.internalDate)).toISOString() }] : [];
+      }),
+    )
+  ).flat();
+
+  const query = encodeURIComponent(`from:(${AUTHORITY_DOMAINS.join(' OR ')}) newer_than:180d`);
+  const list = await gmail<{ messages?: Array<{ id: string }> }>(`messages?q=${query}&maxResults=10`);
+  const inbox = await Promise.all(
+    (list.messages ?? []).map(async ({ id }) => {
+      const m = await gmail<Message>(`messages/${id}?${metadata}`);
+      return { id, threadId: m.threadId, from: header(m, 'From'), subject: header(m, 'Subject'), snippet: m.snippet ?? '', date: new Date(Number(m.internalDate)).toISOString() };
+    }),
+  );
+  return { replies, inbox };
+}
+
+/* ───────────── Access alerts ───────────── */
+export const fetchAlerts = () => api<{ alerts: StationAlert[]; myAlerts: StationAlert[] }>('GET', '/api/alerts');
+export const postAlert = (exitId: string, kind: AlertKind, note: string) => api<{ alert: StationAlert }>('POST', '/api/alerts', { exitId, kind, note }).then((r) => r.alert);
+export const voteAlert = (id: string, vote: 'still' | 'working') => api<{ alert: StationAlert }>('POST', `/api/alerts/${encodeURIComponent(id)}/${vote}`).then((r) => r.alert);
 
 /** See it fixed: Gemini's image model repaints a hazard frame as it would look after repair. */
 export function visualiseFix(image: string, hazard: { type: string; description: string }): Promise<{ image: string; notice: string }> {

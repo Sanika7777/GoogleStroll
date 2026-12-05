@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
-import { draftComplaintWithGemini, sendWithGmail, useConfig, type ComplaintDraft } from '../data/api';
+import { draftComplaintWithGemini, fetchReportPhotos, sendWithGmail, useConfig, type ComplaintDraft } from '../data/api';
 import { AUTHORITIES, complaintBody, type Authority } from '../data/complaint';
 import { AFFECTED_GROUP_LABELS, type AffectedGroup } from '../data/analysis';
-import { PUNE_METRO_EXITS, type AuditReportItem } from '../data/stations';
+import { PUNE_METRO_EXITS, type AuditReportItem, type ReportPhoto } from '../data/stations';
 import { AutoText, BackIcon, CopyIcon, GeminiSpark, formatClip, formatWhen, severity } from './icons';
 
 interface ComplaintDialogProps {
   report: AuditReportItem;
-  onSent: () => void;
+  /** threadId is set when it went through Gmail, so replies can be checked later. */
+  onSent: (authority: Authority, threadId?: string) => void;
   onClose: () => void;
 }
 
@@ -52,6 +53,7 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
   const [byGemini, setByGemini] = useState<Partial<Record<Lang, boolean>>>({});
   const [toast, setToast] = useState('');
   const [sending, setSending] = useState(false);
+  const [photos, setPhotos] = useState<ReportPhoto[]>([]);
   const draft = drafts[lang] ?? templateDraft(report, lang);
 
   useEffect(() => {
@@ -71,6 +73,10 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
     };
     // Re-draft only when the language changes; recipient is a header line, not content.
   }, [config?.ai, lang]);
+
+  useEffect(() => {
+    fetchReportPhotos(report.id).then(setPhotos).catch(() => setPhotos([]));
+  }, [report.id]);
 
   useEffect(() => {
     if (!toast) return;
@@ -104,7 +110,7 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
     const url = touch
       ? `mailto:${to}?subject=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`
       : `https://mail.google.com/mail/?view=cm&fs=1&to=${to}&su=${encodeURIComponent(draft.subject)}&body=${encodeURIComponent(plainText())}`;
-    onSent();
+    onSent(recipient);
     window.open(url, touch ? '_self' : '_blank', 'noopener');
   }
 
@@ -112,8 +118,8 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
   async function sendNow() {
     setSending(true);
     try {
-      await sendWithGmail(AUTHORITIES[recipient].email, draft.subject, plainText());
-      onSent();
+      const threadId = await sendWithGmail(AUTHORITIES[recipient].email, draft.subject, plainText(), photos);
+      onSent(recipient, threadId);
       setToast(`Sent to ${recipient} from your Gmail`);
     } catch (error) {
       setToast(error instanceof Error ? error.message : 'Could not send. Try “Mail app”.');
@@ -192,6 +198,20 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
             </div>
           )}
 
+          {photos.length > 0 && (
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-semibold tracking-[0.4px] text-muted">PHOTOS FROM THE CLIP · {photos.length} ATTACHED</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {photos.map((p) => (
+                  <figure key={p.timestamp_sec} className="relative overflow-hidden rounded-xl bg-[#3B3E42]">
+                    <img src={`data:image/jpeg;base64,${p.data}`} alt={`${p.type} at ${formatClip(p.timestamp_sec)} in the clip`} className="aspect-[4/3] w-full object-cover" />
+                    <figcaption className="absolute inset-x-0 bottom-0 bg-black/55 px-2 py-1 text-[11px] text-white">{p.type} · {formatClip(p.timestamp_sec)}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            </div>
+          )}
+
           {(['impact', 'action'] as const).map((key) => (
             <div key={key} className="flex flex-col gap-1 rounded-xl bg-ai-tint px-3 py-2.5 shadow-[inset_0_0_0_1px_#D9D6FF]">
               <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.4px] text-primary">
@@ -204,7 +224,7 @@ export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProp
             </div>
           ))}
         </article>
-        <p className="no-print px-1 text-[11px] leading-4 text-muted">Nothing is sent until you tap Send now. It goes from your own Gmail (Stroll asks once for send-only access and can’t read your mail).</p>
+        <p className="no-print px-1 text-[11px] leading-4 text-muted">Nothing is sent until you tap Send now. It goes from your own Gmail (Stroll asks once for send-only access and can’t read your mail).{photos.length > 0 && ' Photos attach with Send now; Mail app can’t carry them, so attach the PDF instead.'}</p>
       </div>
 
       {toast && <p role="status" className="no-print fixed inset-x-0 bottom-[calc(max(var(--sab),14px)+84px)] z-10 mx-auto w-max max-w-[90%] rounded-full bg-ink px-4 py-2.5 text-[13px] text-white">{toast}</p>}

@@ -19,6 +19,7 @@ interface HomeTabProps {
   onSeeMap: () => void;
   onOpenProfile: () => void;
   onAsk: () => void;
+  onGuide?: (exitId: string) => void;
 }
 
 // Without location, feature the central interchange and two neighbours.
@@ -34,7 +35,7 @@ function greeting(now = new Date()) {
   return hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
 }
 
-export function HomeTab({ user, reports, alerts = [], preferences, onTogglePreference, onAudit, onDetails, onSeeMap, onOpenProfile, onAsk }: HomeTabProps) {
+export function HomeTab({ user, reports, alerts = [], preferences, onTogglePreference, onAudit, onDetails, onSeeMap, onOpenProfile, onAsk, onGuide }: HomeTabProps) {
   const [here, setHere] = useState<{ lat: number; lng: number } | null>(null);
   const [locating, setLocating] = useState(false);
 
@@ -102,6 +103,18 @@ export function HomeTab({ user, reports, alerts = [], preferences, onTogglePrefe
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
         </span>
       </button>
+
+      {onGuide && (
+        <button type="button" onClick={() => onGuide(station.id)} className="card-ring flex items-center gap-3.5 rounded-[28px] bg-white p-4 text-left">
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="text-[18px] font-black tracking-[-0.3px]">Walk guide</span>
+            <span className="text-[13px] leading-[1.4] text-muted">Gemini Live watches the path through your camera and warns you about hazards as you walk.</span>
+          </span>
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary text-white" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="13" cy="4" r="2" /><path d="M10 22l2-7 3 3v4M7 13l3-4 4 1 3 3M10 9l-1 5" /></svg>
+          </span>
+        </button>
+      )}
 
       <section className="card-ring gemini-wash flex flex-col gap-4 rounded-[32px] p-5">
         <div className="flex items-center justify-between gap-2">

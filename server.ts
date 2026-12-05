@@ -1,4 +1,4 @@
-import { GoogleGenAI, type Content, type FunctionDeclaration } from '@google/genai';
+import { GoogleGenAI, Modality, type Content, type FunctionDeclaration, type Session } from '@google/genai';
 import { Storage } from '@google-cloud/storage';
 import dotenv from 'dotenv';
 import express, { type ErrorRequestHandler, type NextFunction, type Request, type Response } from 'express';
@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WebSocketServer, type WebSocket } from 'ws';
 import { AFFECTED_GROUPS, MAX_VIDEO_DURATION_SECONDS, MAX_VIDEO_SIZE_BYTES, validateAnalysisResult } from './src/data/analysis.js';
 import { ALERT_HOURS, ALERT_KINDS, WORKING_VOTES_NEEDED, type AlertKind, type StationAlert } from './src/data/alerts.js';
 import { AUTHORITIES, complaintBody, type Authority, type ComplaintDraft } from './src/data/complaint.js';
@@ -173,6 +174,8 @@ interface StoredReport {
   hazardCount: number; // for the landing page's hazard total (Firestore sum aggregation)
   confirmedBy?: Record<string, string[]>;
   fixedBy?: Record<string, string[]>;
+  /** Hazard index -> when a later audit video showed it repaired, judged by Gemini. */
+  geminiFixed?: Record<string, { at: string }>;
 }
 
 const FIXED_VOTES_NEEDED = 2; // a hazard is fixed when its reporter says so, or two other people do
@@ -181,11 +184,12 @@ function toClient(id: string, report: StoredReport, viewer: string): AuditReport
   const hazards = report.hazards ?? [];
   const fixedHazardIds = hazards
     .map((_, i) => report.fixedBy?.[i] ?? [])
-    .flatMap((votes, i) => (votes.includes(report.uid) || votes.length >= FIXED_VOTES_NEEDED ? [`${id}-hazard-${i}`] : []));
+    .flatMap((votes, i) => (votes.includes(report.uid) || votes.length >= FIXED_VOTES_NEEDED || report.geminiFixed?.[i] ? [`${id}-hazard-${i}`] : []));
   const status = hazards.length && fixedHazardIds.length === hazards.length ? 'Fixed' : fixedHazardIds.length ? 'In progress' : report.status;
-  const { uid, confirmedBy, fixedBy, hazardCount: _count, threadId, ...rest } = report;
+  const { uid, confirmedBy, fixedBy, geminiFixed, hazardCount: _count, threadId, ...rest } = report;
   return {
     ...rest,
+    geminiFixedIds: hazards.flatMap((_, i) => (geminiFixed?.[i] ? [`${id}-hazard-${i}`] : [])),
     ...(uid === viewer && threadId ? { threadId } : {}),
     id,
     status,
@@ -605,6 +609,20 @@ app.post('/api/analyse', requireUser, rateLimit, async (request, response) => {
     }
     const limit = Math.ceil(durationSeconds);
 
+    // Re-check: the newest earlier audit of this exit, its still-open hazards and their photos.
+    const exitId = PUNE_METRO_EXITS.some((e) => e.id === request.body?.stationId) ? String(request.body.stationId) : null;
+    const earlierDoc = exitId ? (await db?.collection('reports').where('stationId', '==', exitId).get())?.docs.sort((a, b) => String(b.get('createdAt')).localeCompare(String(a.get('createdAt'))))[0] : undefined;
+    const earlier = earlierDoc ? toClient(earlierDoc.id, earlierDoc.data() as StoredReport, '') : null;
+    const earlierOpen = (earlier?.hazards ?? []).map((h, index) => ({ index, ...h })).filter((h) => !earlier!.fixedHazardIds?.includes(`${earlier!.id}-hazard-${h.index}`)).slice(0, 10);
+    const earlierPhotos: Array<{ timestamp_sec: number; type: string; data: string }> = earlierOpen.length ? (await db!.collection('photos').doc(earlier!.id).get()).get('photos') ?? [] : [];
+    const recheckParts = earlierOpen.length
+      ? [
+          { text: `An earlier audit of this same exit (${earlier!.createdAt.slice(0, 10)}) reported these hazards, still open: ${JSON.stringify(earlierOpen.map((h) => ({ index: h.index, type: h.type, description: h.description })))}. Photos from that earlier video follow, each labelled.` },
+          ...earlierPhotos.flatMap((p) => [{ text: `Earlier photo: ${p.type}` }, { inlineData: { data: p.data, mimeType: 'image/jpeg' } }]),
+          { text: `For every earlier hazard, fill earlier_hazards: status "fixed" only if the same spot is clearly visible in the NEW video and the problem is gone; "still_there" if it is clearly still visible; otherwise "not_visible". timestamp_sec is when the spot appears in the new video (0 if not visible). reason is one short sentence.` },
+        ]
+      : [];
+
     const result = await generate({
       model: geminiModel,
       contents: [
@@ -618,6 +636,7 @@ Only report hazards that are clearly visible; never guess. If this is not primar
 For each hazard give: type (short title case name, e.g. "Broken paving slab"), severity 1-5 (5 = forces people onto the road or is dangerous), timestamp_sec (0-${limit}, when it is most visible), description (one concrete sentence with approximate size or distance), affects (subset of wheelchair, elderly, pram, visually_impaired).
 walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary is two short plain sentences naming the worst problems and who they hurt.`,
             },
+            ...recheckParts,
           ],
         },
       ],
@@ -627,6 +646,19 @@ walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary i
         responseJsonSchema: {
           type: 'object',
           properties: {
+            earlier_hazards: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  index: { type: 'integer' },
+                  status: { type: 'string', enum: ['fixed', 'still_there', 'not_visible'] },
+                  timestamp_sec: { type: 'number', minimum: 0, maximum: limit },
+                  reason: { type: 'string' },
+                },
+                required: ['index', 'status', 'timestamp_sec', 'reason'],
+              },
+            },
             is_footpath_video: { type: 'boolean' },
             walkability_score: { type: 'integer', minimum: 0, maximum: 100 },
             summary: { type: 'string' },
@@ -658,8 +690,24 @@ walkability_score is 0-100 (100 = continuous, wide, level, step-free). summary i
       return;
     }
     try {
+      const analysis = validateAnalysisResult(parsedResult, limit);
+      // Apply the re-check to the earlier report: a fix seen on video clears that hazard for everyone.
+      const verdicts = (Array.isArray((parsedResult as { earlier_hazards?: unknown }).earlier_hazards) ? (parsedResult as { earlier_hazards: Array<Record<string, unknown>> }).earlier_hazards : [])
+        .map((v) => ({ index: Number(v.index), status: String(v.status), timestamp_sec: Math.min(limit, Math.max(0, Number(v.timestamp_sec) || 0)), reason: plain(String(v.reason ?? '')).slice(0, 240) }))
+        .filter((v) => earlierOpen.some((h) => h.index === v.index) && ['fixed', 'still_there', 'not_visible'].includes(v.status));
+      const now = new Date().toISOString();
+      const uid = userOf(request).uid;
+      const updates: Record<string, unknown> = {};
+      verdicts.forEach((v) => {
+        if (v.status === 'fixed') updates[`geminiFixed.${v.index}`] = { at: now };
+        if (v.status === 'still_there') updates[`confirmedBy.${v.index}`] = FieldValue.arrayUnion(uid);
+      });
+      if (earlierDoc && Object.keys(updates).length) await earlierDoc.ref.update(updates);
       response.json({
-        analysis: validateAnalysisResult(parsedResult, limit),
+        analysis,
+        recheck: earlier && verdicts.length
+          ? { reportId: earlier.id, recordedAt: earlier.createdAt, items: verdicts.map((v) => ({ ...v, type: earlierOpen.find((h) => h.index === v.index)!.type, earlier_timestamp_sec: earlierOpen.find((h) => h.index === v.index)!.timestamp_sec })) }
+          : null,
         objectName,
         verification_notice: 'AI findings are suggestions and must be reviewed by a person.',
       });
@@ -732,6 +780,36 @@ app.post('/api/complaints/generate', requireUser, rateLimit, async (request, res
 
 /* See it fixed: Gemini's image model repaints the hazard frame as it should look after repair.
  * The frame comes from the user's own clip (grabbed in the browser), so nothing extra is stored. */
+/* Privacy: Gemini finds faces and number plates in hazard photos; the browser pixelates them
+ * before the photo is saved or emailed. Boxes are [ymin, xmin, ymax, xmax] on a 0-1000 grid. */
+app.post('/api/redact', requireUser, rateLimit, route(async (request, response) => {
+  if (!genAI) return respondError(response, 503, 'AI_NOT_CONFIGURED', 'Redaction is not available right now.');
+  const images = Array.isArray(request.body?.images) ? request.body.images : [];
+  if (!images.length || images.length > 4 || !images.every((i: unknown) => typeof i === 'string' && i.startsWith('/9j/') && i.length <= 400_000)) {
+    return respondError(response, 400, 'INVALID_IMAGES', 'Send 1-4 JPEG images.');
+  }
+  const boxes = await Promise.all(images.map(async (data: string) => {
+    const result = await generate({
+      model: geminiModel,
+      contents: [{ role: 'user', parts: [
+        { inlineData: { data, mimeType: 'image/jpeg' } },
+        { text: 'Return a bounding box for every human face (including small, distant or partly hidden ones) and every vehicle number plate in this street photo. box_2d is [ymin, xmin, ymax, xmax] scaled 0-1000. Return an empty list if there are none.' },
+      ] }],
+      config: {
+        temperature: 0,
+        responseMimeType: 'application/json',
+        responseJsonSchema: {
+          type: 'array',
+          items: { type: 'object', properties: { label: { type: 'string', enum: ['face', 'plate'] }, box_2d: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 1000 }, minItems: 4, maxItems: 4 } }, required: ['label', 'box_2d'] },
+        },
+      },
+    });
+    const parsed = JSON.parse(result.text ?? '[]') as Array<{ box_2d: number[] }>;
+    return parsed.filter((b) => Array.isArray(b.box_2d) && b.box_2d.length === 4).map((b) => b.box_2d.map((n) => Math.min(1000, Math.max(0, Number(n) || 0))));
+  }));
+  response.json({ boxes });
+}));
+
 app.post('/api/visualise', requireUser, rateLimit, route(async (request, response) => {
   if (!genAI) return respondError(response, 503, 'AI_NOT_CONFIGURED', 'Image generation is not configured on this server.');
   const { image, hazard } = request.body ?? {};
@@ -1028,6 +1106,127 @@ if (existsSync(distDir)) {
 
 app.use(errorHandler);
 
-app.listen(port, '0.0.0.0', () => {
+const server = app.listen(port, '0.0.0.0', () => {
   console.log(`Stroll API listening on port ${port}.`);
 });
+
+/* ───────────── Walk guide: Gemini Live, relayed over a WebSocket ─────────────
+ * The phone streams camera frames (~1 fps JPEG) and mic audio (16 kHz PCM) to /api/live; we relay them
+ * to a Gemini Live session on Vertex AI (credentials never reach the browser) and stream its voice back.
+ * Live models are regional: gemini-live-2.5-flash-native-audio answered in us-central1 on this project. */
+const liveAI = gcpProject ? new GoogleGenAI({ vertexai: true, project: gcpProject, location: process.env.GEMINI_LIVE_LOCATION?.trim() || 'us-central1' }) : null;
+const liveModel = process.env.GEMINI_LIVE_MODEL?.trim() || 'gemini-live-2.5-flash-native-audio';
+const LIVE_MAX_MS = 4 * 60_000; // cost cap per session, and under Cloud Run's 300 s request timeout
+const LIVE_NUDGE_MS = 6_000; // ask for a fresh look this often while the camera is streaming
+const liveUsers = new Set<string>();
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1_000_000 });
+
+server.on('upgrade', (request, socket, head) => {
+  if (new URL(request.url ?? '/', 'http://x').pathname !== '/api/live' || !liveAI || !firebaseEnabled) return socket.destroy();
+  wss.handleUpgrade(request, socket, head, (ws) => void runLiveGuide(ws));
+});
+
+async function liveContext(exitId: unknown): Promise<string> {
+  const exit = PUNE_METRO_EXITS.find((e) => e.id === exitId);
+  if (!exit || !db) return '';
+  const [reports, alerts] = await Promise.all([
+    db.collection('reports').where('stationId', '==', exit.id).get(),
+    db.collection('alerts').where('stationName', '==', exit.stationName).get(),
+  ]);
+  const latest = reports.docs.map((d) => toClient(d.id, d.data() as StoredReport, '')).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  const open = (latest?.hazards ?? []).filter((_, i) => !latest!.fixedHazardIds?.includes(`${latest!.id}-hazard-${i}`));
+  const live = alerts.docs.map((d) => d.data() as StoredAlert).filter((a) => a.expiresAt > new Date().toISOString());
+  return `\nThe user is at ${exit.stationName} metro station, ${exit.exitLabel}.` +
+    (open.length ? ` Commuters reported these hazards on this route: ${open.map((h) => `${h.type} (${h.description})`).join('; ')}. Watch for them and mention them when you see them.` : '') +
+    (live.length ? ` Live access alerts here: ${live.map((a) => `${ALERT_KINDS[a.kind]} at ${a.exitLabel}`).join('; ')}.` : '');
+}
+
+async function runLiveGuide(ws: WebSocket) {
+  let session: Session | null = null;
+  let uid = '';
+  let speaking = false;
+  let lastFrame = 0;
+  let nudge: NodeJS.Timeout | undefined;
+  let deadline: NodeJS.Timeout | undefined;
+  const send = (message: Record<string, unknown>) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(message));
+  const end = (reason: string) => {
+    clearInterval(nudge);
+    clearTimeout(deadline);
+    if (uid) liveUsers.delete(uid);
+    send({ type: 'ended', reason });
+    session?.close();
+    session = null;
+    ws.close();
+  };
+
+  ws.on('close', () => end('closed'));
+  ws.on('message', async (raw) => {
+    let message: { type?: string; token?: string; data?: string; lang?: string; exitId?: string };
+    try {
+      message = JSON.parse(String(raw));
+    } catch {
+      return;
+    }
+    if (message.type === 'start' && !session && !uid) {
+      try {
+        const decoded = await getAuth().verifyIdToken(String(message.token ?? ''));
+        if (liveUsers.has(decoded.uid)) return end('Walk guide is already open on another screen.');
+        uid = decoded.uid;
+        liveUsers.add(uid);
+        const language = LANGUAGE_NAMES[String(message.lang)] ?? LANGUAGE_NAMES.en;
+        session = await liveAI!.live.connect({
+          model: liveModel,
+          config: {
+            responseModalities: [Modality.AUDIO],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: ttsVoice } } },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            systemInstruction: `You are Stroll's walking guide for a person with low vision, a wheelchair user, an elderly person or a parent with a pram, walking on a footpath in Pune, India. You see their rear phone camera, about one frame per second, held at chest height.
+Speak ${language}. Be brief: one short sentence, under 12 words, with a direction (ahead, left, right) and a distance in steps or metres, then what to do. Example: "Broken slab two steps ahead, keep right."
+Warn about what blocks or endangers the next 10 metres: potholes, broken or missing slabs, open drains, kerbs and steps without ramps, parked two-wheelers, vendors, poles, low branches, vehicles, and when the footpath ends and they must enter the road.
+When asked to check, if the path is clear and you have nothing new, say only "Clear." Never describe people's faces. Never guess when the picture is dark or blurred: say "Hold the phone up, I can't see the path." Answer the user's spoken questions about the surroundings.${await liveContext(message.exitId)}`,
+          },
+          callbacks: {
+            onmessage: (m) => {
+              const content = m.serverContent;
+              for (const part of content?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  speaking = true;
+                  send({ type: 'audio', data: part.inlineData.data });
+                }
+              }
+              if (content?.outputTranscription?.text) send({ type: 'text', text: plain(content.outputTranscription.text) });
+              if (content?.inputTranscription?.text) send({ type: 'heard', text: content.inputTranscription.text });
+              if (content?.interrupted) send({ type: 'interrupted' });
+              if (content?.turnComplete) {
+                speaking = false;
+                send({ type: 'turn' });
+              }
+            },
+            onerror: (e) => {
+              console.error('Gemini Live error.', e);
+              end('Gemini Live had a problem. Please try again.');
+            },
+            onclose: () => session && end('Gemini Live ended the session.'),
+          },
+        });
+        send({ type: 'ready', maxSeconds: LIVE_MAX_MS / 1000 });
+        deadline = setTimeout(() => end('Walk guide stops after 4 minutes. Tap start to continue.'), LIVE_MAX_MS);
+        nudge = setInterval(() => {
+          if (session && !speaking && Date.now() - lastFrame < 3_000) session.sendRealtimeInput({ text: 'Check the path ahead now.' });
+        }, LIVE_NUDGE_MS);
+      } catch (error) {
+        console.error('Walk guide could not start.', error);
+        end(uid ? 'Gemini Live is not available right now.' : 'Please sign in again.');
+      }
+      return;
+    }
+    if (!session || typeof message.data !== 'string' || message.data.length > 800_000) return;
+    if (message.type === 'frame' && Date.now() - lastFrame > 450) {
+      lastFrame = Date.now();
+      session.sendRealtimeInput({ video: { data: message.data, mimeType: 'image/jpeg' } });
+    } else if (message.type === 'audio') {
+      session.sendRealtimeInput({ audio: { data: message.data, mimeType: 'audio/pcm;rate=16000' } });
+    }
+  });
+}

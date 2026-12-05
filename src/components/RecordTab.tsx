@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { analyseWithGemini, useConfig } from '../data/api';
+import { analyseWithGemini, useConfig, type Recheck } from '../data/api';
 import {
   ALLOWED_VIDEO_TYPES,
   MAX_VIDEO_DURATION_SECONDS,
@@ -68,6 +68,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
   const [video, setVideo] = useState<SelectedVideo | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
+  const [recheck, setRecheck] = useState<Recheck | null>(null);
   const [stage, setStage] = useState(0);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [stream, setStream] = useState<MediaStream | null>(null);
@@ -189,13 +190,14 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     }, config.ai ? 1600 : 900);
 
     const run = config.ai
-      ? analyseWithGemini(video.file, video.mimeType, video.durationSeconds, controller.signal)
-      : new Promise<AnalysisResult>((resolve) => window.setTimeout(() => resolve(createMockAnalysis(video.durationSeconds)), 2700));
+      ? analyseWithGemini(video.file, video.mimeType, video.durationSeconds, station.id, controller.signal)
+      : new Promise<{ analysis: AnalysisResult; recheck: null }>((resolve) => window.setTimeout(() => resolve({ analysis: createMockAnalysis(video.durationSeconds), recheck: null }), 2700));
 
     run
       .then((value) => {
-        result = value;
-        setAnalysis(value);
+        result = value.analysis;
+        setAnalysis(value.analysis);
+        setRecheck(value.recheck);
       })
       .catch((reason: unknown) => {
         if (controller.signal.aborted) return;
@@ -391,6 +393,7 @@ export function RecordTab({ stations, selectedStationId, preferences, onSelectSt
     return (
       <ResultScreen
         analysis={analysis}
+        recheck={recheck}
         title={title}
         previewUrl={previewUrl}
         durationSeconds={video.durationSeconds}

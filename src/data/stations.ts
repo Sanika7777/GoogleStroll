@@ -49,6 +49,8 @@ export interface AuditReportItem {
   recordedAt?: string;
   clipDurationSeconds?: number;
   fixedHazardIds?: string[];
+  /** Hazards a later audit video showed repaired (judged by Gemini). */
+  geminiFixedIds?: string[];
   hazardConfirmations?: Record<string, number>;
   lat?: number;
   lng?: number;

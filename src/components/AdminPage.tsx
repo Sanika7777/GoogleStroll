@@ -3,7 +3,7 @@ import { api, signInWithGoogle, useAuth } from '../data/api';
 import { relativeDay } from '../data/mobile';
 import { GoogleSpark } from './icons';
 
-interface AdminStats {
+export interface AdminStats {
   users: { total: number; active1d: number; active7d: number; active30d: number };
   reports: { total: number; hazards: number; fixed: number; emailed: number; replied: number };
   liveAlerts: number;
@@ -36,32 +36,9 @@ function DailyBars({ title, data }: { title: string; data: AdminStats['auditsPer
   );
 }
 
-export function AdminPage() {
-  const auth = useAuth();
-  const [stats, setStats] = useState<AdminStats | null>(null);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (auth.status !== 'signedIn') return;
-    api<AdminStats>('GET', '/api/admin/stats').then(setStats).catch((e) => setError(e instanceof Error ? e.message : 'Could not load stats.'));
-  }, [auth.status]);
-
+/** The signed-in admin's view: stat tiles, daily bars and the user table. */
+export function AdminView({ stats }: { stats: AdminStats }) {
   return (
-    <main className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-6 bg-surface px-4 py-8 text-ink sm:px-8">
-      <header className="flex items-center gap-2">
-        <GoogleSpark size={28} />
-        <span className="text-[20px] font-bold">Stroll admin</span>
-        <a href={`${CONSOLE}/authentication/users`} target="_blank" rel="noopener noreferrer" className="ml-auto text-[14px] font-semibold text-primary">Firebase users</a>
-        <a href={`${CONSOLE}/firestore`} target="_blank" rel="noopener noreferrer" className="text-[14px] font-semibold text-primary">Firestore</a>
-      </header>
-
-      {auth.status === 'signedOut' && (
-        <button type="button" onClick={() => void signInWithGoogle()} className="h-12 self-start rounded-full bg-primary px-6 text-[15px] font-semibold text-white">Sign in with Google</button>
-      )}
-      {error && <p role="alert" className="rounded-2xl bg-[#FCE8E6] px-4 py-3 text-[14px] text-[#B3261E]">{error}</p>}
-      {auth.status === 'signedIn' && !stats && !error && <div className="shimmer h-40 rounded-3xl" />}
-
-      {stats && (
         <>
           <section className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[
@@ -108,7 +85,35 @@ export function AdminPage() {
             </table>
           </section>
         </>
+  );
+}
+
+export function AdminPage() {
+  const auth = useAuth();
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (auth.status !== 'signedIn') return;
+    api<AdminStats>('GET', '/api/admin/stats').then(setStats).catch((e) => setError(e instanceof Error ? e.message : 'Could not load stats.'));
+  }, [auth.status]);
+
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-5xl flex-col gap-6 bg-surface px-4 py-8 text-ink sm:px-8">
+      <header className="flex items-center gap-2">
+        <GoogleSpark size={28} />
+        <span className="text-[20px] font-bold">Stroll admin</span>
+        <a href={`${CONSOLE}/authentication/users`} target="_blank" rel="noopener noreferrer" className="ml-auto text-[14px] font-semibold text-primary">Firebase users</a>
+        <a href={`${CONSOLE}/firestore`} target="_blank" rel="noopener noreferrer" className="text-[14px] font-semibold text-primary">Firestore</a>
+      </header>
+
+      {auth.status === 'signedOut' && (
+        <button type="button" onClick={() => void signInWithGoogle()} className="h-12 self-start rounded-full bg-primary px-6 text-[15px] font-semibold text-white">Sign in with Google</button>
       )}
+      {error && <p role="alert" className="rounded-2xl bg-[#FCE8E6] px-4 py-3 text-[14px] text-[#B3261E]">{error}</p>}
+      {auth.status === 'signedIn' && !stats && !error && <div className="shimmer h-40 rounded-3xl" />}
+
+      {stats && <AdminView stats={stats} />}
     </main>
   );
 }

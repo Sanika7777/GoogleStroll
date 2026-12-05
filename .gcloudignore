@@ -9,5 +9,5 @@ dist/
 !.env.example
 *.log
 Stroll App Design.html
-brag-output/
+brag-output*/
 docs

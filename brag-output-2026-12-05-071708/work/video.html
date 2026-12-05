@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en" class="in-device">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1920, initial-scale=1" />
+<link href="https://fonts.googleapis.com/css2?family=Google+Sans+Code:wght@400;500;600;700&family=Google+Sans+Flex:opsz,wght@6..144,400..900&family=Noto+Sans+Devanagari:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+<style>
+  /* Every frame is a pure function of time: no CSS animation or transition. */
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  html, body { margin: 0; width: 1920px; height: 1080px; overflow: hidden; background: #fff !important; }
+  /* The page is 1080 px tall but the phone screen is 866: keep sheets inside the phone. */
+  #screen .animate-sheet { max-height: 800px !important; }
+</style>
+</head>
+<body><div id="root"></div><script type="module" src="./video.tsx"></script></body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "T": {
+    "intro": { "from": 0, "to": 6 }, "desktop": { "from": 6, "to": 16 }, "signin": { "from": 16, "to": 22 },
+    "home": { "from": 22, "to": 36 }, "exit": { "from": 36, "to": 51 }, "record": { "from": 51, "to": 62 },
+    "result": { "from": 62, "to": 78 }, "complaint": { "from": 78, "to": 96 }, "reports": { "from": 96, "to": 103 },
+    "profile": { "from": 103, "to": 117 }, "map": { "from": 117, "to": 123 }, "agent": { "from": 123, "to": 135 },
+    "guide": { "from": 135, "to": 147 }, "dashboard": { "from": 147, "to": 160 }, "admin": { "from": 160, "to": 168 },
+    "outro": { "from": 168, "to": 174 }
+  },
+  "VOICE": { "at": 125.6, "len": 6.45 },
+  "GUIDE": { "liveAt": 139.5, "voiceAt": 140.6, "voiceLen": 2.8, "text": "There's a pole ahead; move to your left to pass it." },
+  "TAPS": [19.6, 39.9, 81.5, 83.3, 91.6, 114.0, 138.6]
+}

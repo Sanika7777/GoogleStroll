@@ -209,7 +209,7 @@ function grabFrame(url: string, t: number, maxSide = 768, quality = 0.85): Promi
 
 /** Pixelates boxes ([ymin, xmin, ymax, xmax] on 0-1000) in a base64 JPEG. Pixelation, not
  *  ctx.filter blur, because iOS Safari ignores canvas filters. Boxes grow 15% to cover hairlines. */
-function pixelate(data: string, boxes: number[][]): Promise<string> {
+export function pixelate(data: string, boxes: number[][]): Promise<string> {
   if (!boxes.length) return Promise.resolve(data);
   return new Promise((resolve, reject) => {
     const img = new Image();

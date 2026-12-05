@@ -118,7 +118,7 @@ const COLUMNS: Array<[string, Array<[string, string]>]> = [
 ];
 
 /** Desktop only: the page continues below the phone, in the style of the GDG DevFest site. */
-function SiteFooter() {
+export function SiteFooter() {
   return (
     <footer id="about" className="relative overflow-hidden border-t border-hairline bg-white">
       <div aria-hidden="true" className="gemini-wash pointer-events-none absolute inset-0 opacity-70" />

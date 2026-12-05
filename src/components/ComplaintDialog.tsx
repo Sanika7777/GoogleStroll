@@ -10,6 +10,7 @@ interface ComplaintDialogProps {
   /** threadId is set when it went through Gmail, so replies can be checked later. */
   onSent: (authority: Authority, threadId?: string) => void;
   onClose: () => void;
+  initialLang?: Lang;
 }
 
 type Lang = 'en' | 'mr' | 'hi';
@@ -44,9 +45,9 @@ function templateDraft(report: AuditReportItem, lang: Lang): ComplaintDraft {
   };
 }
 
-export function ComplaintDialog({ report, onSent, onClose }: ComplaintDialogProps) {
+export function ComplaintDialog({ report, onSent, onClose, initialLang = 'en' }: ComplaintDialogProps) {
   const config = useConfig();
-  const [lang, setLang] = useState<Lang>('en');
+  const [lang, setLang] = useState<Lang>(initialLang);
   const [recipient, setRecipient] = useState<Recipient>(report.recipient ?? 'PMC');
   const [drafts, setDrafts] = useState<Partial<Record<Lang, ComplaintDraft>>>({});
   const [loading, setLoading] = useState(false);
